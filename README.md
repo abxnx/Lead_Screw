@@ -3,7 +3,7 @@
 2102633 Special Problems in Electrical Engineering III (Mechatronics) — 1/2026
 Department of Electrical Engineering, Faculty of Engineering, Chulalongkorn University
 
-**กลุ่มที่:** _____  **ชื่อโครงงาน:** _______________________________________
+**ชื่อโครงงาน:** Lead Screw Linear Stage
 
 ระบบแกนเชิงเส้นแบบ lead screw ควบคุมตำแหน่งด้วยบอร์ด Cucumber RS (ESP32-S2)
 ใช้สเต็ปเปอร์มอเตอร์ NEMA17 + ไดรเวอร์ TB6600, rotary encoder ที่ปลาย lead screw
