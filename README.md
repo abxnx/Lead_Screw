@@ -26,15 +26,15 @@ Department of Electrical Engineering, Faculty of Engineering, Chulalongkorn Univ
 
 | สัญญาณ | GPIO | หมายเหตุ |
 |---|---|---|
-| PUL | TODO | |
-| DIR | TODO | |
-| ENA | TODO | |
-| Sensor ซ้าย (limit) | TODO | SN04-N ผ่าน DST-1R4P-N |
-| Sensor กลาง (home) | TODO | SN04-N ผ่าน DST-1R4P-N |
-| Sensor ขวา (limit) | TODO | SN04-N ผ่าน DST-1R4P-N |
-| Encoder A | TODO | ผ่าน PC817/EL817, ต้องรองรับ PCNT |
-| Encoder B | TODO | ผ่าน PC817/EL817, ต้องรองรับ PCNT |
-| E-Stop | TODO | ต่อฮาร์ดแวร์โดยตรง |
+| PUL | 10 | PUL+ ไป TB6600 |
+| DIR | 11 | DIR+ ไป TB6600 |
+| ENA | ไม่ได้ใช้ | ไม่ได้ต่อ/ควบคุมแยก (TB6600 enable ค้างไว้) |
+| Sensor ซ้าย (limit) | 37 | SN04-N ผ่าน DST-1R4P-N, active-high |
+| Sensor กลาง (home) | 38 | SN04-N ผ่าน DST-1R4P-N, active-high |
+| Sensor ขวา (limit) | 39 | SN04-N ผ่าน DST-1R4P-N, active-high |
+| Encoder A | 12 | OUTA (สีขาว) ผ่าน PC817/EL817 |
+| Encoder B | 13 | OUTB (สีเขียว) ผ่าน PC817/EL817 |
+| E-Stop | 9 | ขาหนึ่ง -> GPIO9, อีกขา -> GND (internal pull-up, NC switch) |
 
 ห้ามใช้ (ตามข้อ 2.3 ของเอกสารโครงงาน): GPIO0, GPIO45, GPIO46 (strapping),
 GPIO19/20 (USB D-/D+), GPIO26 (flash CS), GPIO18 (RGB LED บนบอร์ด),
@@ -43,8 +43,9 @@ GPIO40/41 (I2C เซนเซอร์บนบอร์ด) — ใช้ไ�
 ## ค่าคาลิเบรตที่ใช้จริง
 
 - L (lead, mm/รอบ): `4` — ดู `docs/05_calibration.md`
-- Microstep (TB6600): `1`
-- steps/mm: `50`
+- Microstep (TB6600): `4` (DIP switch S1=OFF, S2=ON, S3=OFF — ยืนยันจากภาพถ่ายจริง 06/12/2026)
+- Peak current (TB6600): `1.2 A` (S4=ON, S5=OFF, S6=ON)
+- steps/mm: `200`
 - counts/mm: `600`
 
 ## วิธี Build / Upload

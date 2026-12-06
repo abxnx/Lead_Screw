@@ -19,7 +19,7 @@
 #define PIN_SENSOR_RIGHT 39 // เซนเซอร์ขวาสุด (Right End-Stop)
 
 // ---------- Pin map: ปุ่มหยุดฉุกเฉิน ----------
-#define PIN_ESTOP -1 // TODO: ยังไม่ได้กำหนด
+#define PIN_ESTOP 9 // STOP button: ขาหนึ่ง -> GPIO9, อีกขา -> GND (internal pull-up, NC switch)
 
 // ---------- Pin map: Encoder A/B (ผ่าน optocoupler PC817/EL817) ----------
 #define PIN_ENCODER_A 12 // OUTA (สีขาว)
@@ -27,13 +27,16 @@
 
 // ---------- ค่าจากการสอบเทียบ (บทบาท 6 ต้องวัดจากชุดจริง) ----------
 #define LEAD_MM_PER_REV 4.0 // วัดจริง 23/11/2026: หมุน 10 รอบ ได้ 4 cm (ยืนยันแล้ว)
-#define MICROSTEP 1         // ตั้งบน TB6600 DIP switch (ยืนยันแล้ว)
+#define MICROSTEP 4         // แก้ไข 06/12/2026: ยืนยันจากภาพถ่าย DIP switch จริง S1=OFF,S2=ON,S3=OFF = 800 pulse/rev (ค่าเดิม m=1 ที่บันทึกไว้ก่อนหน้าอ่านผิด)
 #define ENCODER_PPR 600 // HN3806-AB600N: 600 พัลส์ต่อรอบ (x4 ถ้า decode แบบ 4 เท่า)
 #define ENCODER_DECODE_X4 true
 
-// steps/mm = (200 * 1) / 4 = 50 steps/mm
-// counts/mm = (600 * 4) / 4 = 600 counts/mm
-// คำนวณจริงให้ทำใน calibration.cpp และยืนยันด้วยการวัดระยะจริง ห้าม hardcode เฉย ๆ
+// ---------- ค่าที่คำนวณอัตโนมัติ (ห้ามแก้ตรงนี้ ให้ไปแก้ MICROSTEP/LEAD_MM_PER_REV ด้านบนแทน) ----------
+#define STEPS_PER_REV  (200 * MICROSTEP)             // = 800
+#define COUNTS_PER_REV (ENCODER_PPR * 4)             // = 2400
+#define STEPS_PER_MM   (STEPS_PER_REV / LEAD_MM_PER_REV)   // = 200
+#define COUNTS_PER_MM  (COUNTS_PER_REV / LEAD_MM_PER_REV)  // = 600
+// Peak current: S4=ON,S5=OFF,S6=ON -> 1.2A (ตรงพิกัดมอเตอร์ 17HS3401-A พอดี ไม่เกิน)
 
 // ---------- ขีดจำกัดการเคลื่อนที่ (soft limit, นอกเหนือจาก hardware limit sensor)
 // ----------
