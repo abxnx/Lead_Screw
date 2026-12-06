@@ -11,7 +11,12 @@
 void motionInit();
 
 // เริ่ม homing ตามข้อกำหนด R1: เคลื่อนเข้าหาเซนเซอร์ home แล้วตั้งตำแหน่งเป็น 0 mm
+// หมายเหตุ: เป็น blocking call (รอจนจบขั้นตอน homing ทั้งหมดก่อนคืนค่า) ตรงกับ
+// arduino_code/Leadscrew_Final.ino ที่ทดสอบฮาร์ดแวร์จริงแล้ว — ดูหมายเหตุใน motion.cpp
 void motionStartHoming();
+
+// true ถ้า home แล้วและยังไม่โดนล้างสถานะ (เช่นโดน E-stop) — ต้อง home ใหม่ก่อนสั่งเคลื่อนที่ถ้า false
+bool motionIsHomed();
 
 // สั่งไปตำแหน่งเป้าหมาย (mm) ด้วยความเร็วที่ตั้งไว้ล่าสุด (R3)
 void motionMoveTo(float targetMm);
