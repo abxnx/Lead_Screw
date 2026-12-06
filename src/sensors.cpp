@@ -2,73 +2,77 @@
 #include "config.h"
 #include <Arduino.h>
 
-// ยืนยันแล้ว (บทบาท 5, 23/11/2026): SN04-N ผ่าน DST-1R4P-N เป็น active-high
-// เจอโลหะ = HIGH, ไม่เจอโลหะ = LOW
-//
-// Debounce: ค่าต้องอ่านได้เหมือนเดิมต่อเนื่องอย่างน้อย DEBOUNCE_MS
-// ก่อนถึงจะยอมรับว่าเป็นสถานะจริง (กันสัญญาณรบกวนชั่วขณะ)
+// =====================================================================
+// sensors.cpp
+// พอร์ตจาก arduino_code/Leadscrew_Final.ino (ไฟล์ที่ผ่านการทดสอบฮาร์ดแวร์จริงแล้ว)
+// คงพฤติกรรม/จังหวะเดิมทุกจุด — ดูต้นฉบับที่ onStopButton() / isActive() / stopPressedNow()
+// =====================================================================
 
-#define DEBOUNCE_MS 5
+#if defined(ESP32)
+  #define ISR_ATTR IRAM_ATTR
+#else
+  #define ISR_ATTR
+#endif
 
-struct DebouncedInput {
-    uint8_t pin;
-    bool stableState;      // ค่าที่ผ่าน debounce แล้ว ให้ไฟล์อื่นเรียกใช้
-    bool lastRawReading;    // ค่าดิบที่อ่านได้ล่าสุด (ยังไม่ผ่าน debounce)
-    unsigned long lastChangeMs; // เวลาที่ค่าดิบเปลี่ยนล่าสุด
-};
+// ยืนยันแล้วจากของจริง: PX1/PX2/PX3 (SN04-N ผ่าน DST-1R4P-N) เป็น active-high
+// เจอโลหะ/ทริกเกอร์ = HIGH, ไม่เจอ = LOW — อ่านตรงทุกรอบ ไม่ใส่ debounce ซอฟต์แวร์
+// (ของจริงที่ทดสอบผ่าน M2 ไม่มี debounce ตรงนี้ ใส่เพิ่มจะทำให้จังหวะ homing ต่างจากที่ทดสอบจริง)
+static const int LIMIT_ACTIVE_LEVEL = HIGH;
 
-static DebouncedInput homeInput;
-static DebouncedInput leftLimitInput;
-static DebouncedInput rightLimitInput;
-static DebouncedInput eStopInput;
+// ปุ่ม STOP ต่อแบบ NC (Normally Closed): ขาหนึ่ง -> GPIO9 (PIN_ESTOP), อีกขา -> GND, ใช้ internal pull-up
+// ปกติ (ไม่กด) วงจรต่อกันอยู่ -> อ่านได้ LOW; กดแล้ววงจรขาด -> pull-up ดึงขึ้น -> อ่านได้ HIGH
+static const bool STOP_SWITCH_NC = true;
 
-static void initDebouncedInput(DebouncedInput &input, int pin) {
-    input.pin = pin;
-    pinMode(pin, INPUT);
-    bool initial = digitalRead(pin) == HIGH;
-    input.stableState = initial;
-    input.lastRawReading = initial;
-    input.lastChangeMs = millis();
+// ---------- STOP button: latch ผ่าน interrupt เพื่อหยุดพัลส์ภายใน ~1ms ไม่ต้องรอ loop ----------
+static volatile bool stopLatched = false;
+
+static bool rawStopPressed() {
+    return digitalRead(PIN_ESTOP) == (STOP_SWITCH_NC ? HIGH : LOW);
 }
 
-static void updateDebouncedInput(DebouncedInput &input) {
-    bool raw = digitalRead(input.pin) == HIGH;   // active-high: HIGH = เจอโลหะ/ทริกเกอร์
-    unsigned long now = millis();
-
-    if (raw != input.lastRawReading) {
-        // ค่าดิบเปลี่ยน เริ่มจับเวลาใหม่
-        input.lastRawReading = raw;
-        input.lastChangeMs = now;
-    } else if ((now - input.lastChangeMs) >= DEBOUNCE_MS) {
-        // ค่าดิบคงที่นานพอแล้ว ยอมรับเป็นสถานะจริง
-        input.stableState = raw;
-    }
+static void ISR_ATTR onStopButton() {
+    stopLatched = true;        // บอกทุก motion loop ให้หยุดทันที
+    digitalWrite(PIN_PUL, LOW); // ตัดพัลส์ภายใน interrupt เลย ไม่รอรอบ loop ถัดไป
 }
 
 void sensorsInit() {
-    initDebouncedInput(homeInput, PIN_SENSOR_HOME);
-    initDebouncedInput(leftLimitInput, PIN_SENSOR_LEFT);
-    initDebouncedInput(rightLimitInput, PIN_SENSOR_RIGHT);
+    pinMode(PIN_SENSOR_LEFT, INPUT);
+    pinMode(PIN_SENSOR_HOME, INPUT);
+    pinMode(PIN_SENSOR_RIGHT, INPUT);
 
-    if (PIN_ESTOP >= 0) {
-        initDebouncedInput(eStopInput, PIN_ESTOP);
-    } else {
-        // ยังไม่ได้กำหนดขา E-stop ใน config.h (รอตัดสินใจ)
-        eStopInput.stableState = false;
-    }
+    pinMode(PIN_ESTOP, INPUT_PULLUP);
+    attachInterrupt(digitalPinToInterrupt(PIN_ESTOP), onStopButton,
+                     STOP_SWITCH_NC ? RISING : FALLING);
+
+    // ถ้าตอนเปิดเครื่องปุ่มถูกกดค้างอยู่แล้ว (หรือสวิตช์ NC ค้างเปิด/สายหลุด) ให้ latch ไว้ก่อนเลย
+    if (rawStopPressed()) stopLatched = true;
 }
 
 void sensorsUpdate() {
-    updateDebouncedInput(homeInput);
-    updateDebouncedInput(leftLimitInput);
-    updateDebouncedInput(rightLimitInput);
-
-    if (PIN_ESTOP >= 0) {
-        updateDebouncedInput(eStopInput);
-    }
+    // ไม่มีการ polling เพิ่มเติม: เซนเซอร์ลิมิตอ่านตรง (digitalRead) ทุกครั้งที่ถูกเรียกใช้งาน
+    // และปุ่ม STOP ใช้ interrupt latch อยู่แล้ว — เก็บฟังก์ชันนี้ไว้เผื่อขยายในอนาคต
 }
 
-bool sensorHomeTriggered() { return homeInput.stableState; }
-bool sensorLeftLimitTriggered() { return leftLimitInput.stableState; }
-bool sensorRightLimitTriggered() { return rightLimitInput.stableState; }
-bool eStopTriggered() { return eStopInput.stableState; }
+bool sensorHomeTriggered() {
+    return digitalRead(PIN_SENSOR_HOME) == LIMIT_ACTIVE_LEVEL;
+}
+
+bool sensorLeftLimitTriggered() {
+    return digitalRead(PIN_SENSOR_LEFT) == LIMIT_ACTIVE_LEVEL;
+}
+
+bool sensorRightLimitTriggered() {
+    return digitalRead(PIN_SENSOR_RIGHT) == LIMIT_ACTIVE_LEVEL;
+}
+
+bool eStopPressedNow() {
+    return rawStopPressed();
+}
+
+bool eStopTriggered() {
+    return stopLatched;
+}
+
+void eStopClearLatch() {
+    stopLatched = false;
+}
