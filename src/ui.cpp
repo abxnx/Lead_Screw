@@ -1,4 +1,3 @@
-
 #include "ui.h"
 #include "config.h"
 #include "motion.h"
@@ -8,17 +7,18 @@
 #include <Arduino.h>
 
 // ===================================================================
-// ตัวแปลคำสั่ง Serial ตาม R6: home, move, speed, stop, status (ครบ 5 คำสั่งบังคับ)
-// เพิ่ม: help, sensors (debug) และการ validate/ยืนยันผลทุกคำสั่ง
+// ui.cpp
+// ตัวแปลคำสั่ง Serial ตาม R6 (บังคับ 5 คำสั่ง): home, move, speed, stop, status
 //
-// รูปแบบ: ส่งทีละบรรทัด จบด้วย newline, baud ตาม SERIAL_BAUD ใน config.h
-//   home              -> เริ่ม homing
-//   move <mm>         -> เช่น move 50.0
-//   speed <mm/s>      -> เช่น speed 10.0
-//   stop              -> หยุดฉุกเฉินทันที
-//   status            -> รายงานสถานะ
-//   sensors           -> (debug) ดูสถานะเซนเซอร์ดิบ
-//   help              -> แสดงคำสั่งทั้งหมด
+// แก้ไข: ทุกคำสั่งที่มีผลต่อการเคลื่อนที่ (home, move) ต้องเรียกผ่าน state_machine.cpp
+// (stateMachineRequestHoming / stateMachineRequestMoveTo) เสมอ ห้ามเรียก motion.cpp ตรง ๆ
+// เพื่อให้กติกา R7 ที่แก้ไว้ใน state_machine.cpp (ต้อง home ใหม่หลังเหตุฉุกเฉินทุกครั้ง) มีผล
+// กับคำสั่งที่มาทาง Serial ด้วย ไม่ใช่แค่ตอนโดนปุ่ม STOP ฮาร์ดแวร์เท่านั้น
+//
+// หมายเหตุสถาปัตยกรรม: motionStartHoming()/motionMoveTo() เป็น blocking call (ตรงกับของจริง
+// ที่ทดสอบฮาร์ดแวร์แล้ว — ดู motion.cpp) ดังนั้นคำสั่ง "stop" ที่พิมพ์เข้ามาทาง Serial จะมีผล
+// "ก่อน" หรือ "หลัง" การเคลื่อนที่เท่านั้น แทรกกลางการเคลื่อนที่ไม่ได้ — ตัวที่หยุดกลางคันได้จริง
+// คือปุ่มฮาร์ดแวร์ (GPIO9) ผ่าน interrupt ใน sensors.cpp เท่านั้น
 // ===================================================================
 
 static bool parseFloatStrict(const String &text, float &outValue) {
@@ -50,9 +50,18 @@ void uiUpdate() {
     line.trim();
     if (line.length() == 0) return;
 
+    // ต้องปล่อยปุ่ม STOP ก่อนเสมอถึงจะรับคำสั่งใหม่ได้ (ตรงกับของจริงที่ทดสอบผ่านแล้ว)
+    if (!stateMachineCanAcceptNewCommand()) {
+        Serial.println(F("ERR STOP button still pressed, release it first"));
+        return;
+    }
+
     if (line == "home") {
-        motionStartHoming();
-        Serial.println(F("OK homing"));
+        if (stateMachineRequestHoming()) {
+            Serial.println(F("OK homed"));
+        } else {
+            Serial.println(F("ERR homing failed, check sensors/wiring (state=FAULT)"));
+        }
 
     } else if (line.startsWith("move ")) {
         float target;
@@ -60,18 +69,16 @@ void uiUpdate() {
             Serial.println(F("ERR invalid argument, usage: move <mm>"));
             return;
         }
-        // R7: ห้ามเคลื่อนที่ต่อขณะอยู่ใน FAULT จนกว่าจะ home ใหม่
-        if (getCurrentState() == SystemState::FAULT) {
-            Serial.println(F("ERR system in FAULT, run 'home' first"));
+        if (getCurrentState() != SystemState::READY) {
+            Serial.println(F("ERR not homed (or in FAULT), run 'home' first"));
             return;
         }
-        if (target < SOFT_LIMIT_MIN_MM || target > SOFT_LIMIT_MAX_MM) {
-            Serial.println(F("ERR target outside soft limit"));
-            return;
+        if (stateMachineRequestMoveTo(target)) {
+            Serial.print(F("OK move "));
+            Serial.println(target);
+        } else {
+            Serial.println(F("ERR move interrupted (limit/E-stop), state=FAULT, run 'home' again"));
         }
-        motionMoveTo(target);
-        Serial.print(F("OK move "));
-        Serial.println(target);
 
     } else if (line.startsWith("speed ")) {
         float spd;
@@ -84,8 +91,11 @@ void uiUpdate() {
         Serial.println(spd);
 
     } else if (line == "stop") {
+        // "stop" ทาง Serial = หยุดเชิงซอฟต์แวร์ (ใช้ได้ก่อน/หลังการเคลื่อนที่เท่านั้น ดู comment ด้านบน)
         motionEmergencyStop();
-        Serial.println(F("OK stopped"));
+        motionDisableDriver();          // ล้างสถานะ homed ตาม R7
+        requestState(SystemState::FAULT);
+        Serial.println(F("OK stopped (state=FAULT, run 'home' again)"));
 
     } else if (line == "status") {
         uiReportStatus();
