@@ -18,6 +18,7 @@
     X         หยุด (ค่อย ๆ ลดความเร็วตามทางลาด)
     Z         ตั้งตำแหน่งปัจจุบันเป็น 0 (stepper + encoder)
     S         แสดงสถานะ
+    N         Enable / Disable มอเตอร์ (ENA ขา 14) — ใช้เช็คว่า ENA ทำงานจริงไหม
 
   ลำดับ sensor บนแกน:   PX1 (ฝั่งลบ) ---- PX2 (home) ---- PX3 (ฝั่งบวก)
 */
@@ -34,6 +35,9 @@
 // ----- ขา -----
 const int PIN_PUL = 10;
 const int PIN_DIR = 11;
+const int PIN_ENA = 14;   // TB6600 ENA+ (ENA- ลง GND) — ต่อจริงแล้วแต่โค้ดเดิมไม่เคย enable ขานี้เลย
+const bool ENA_ACTIVE_LOW = true;   // LOW = Enable (ตรงกับ Final_stepper_encoder.ino)
+const bool ENABLE_ON_BOOT = true;
 const int PIN_PX1 = 37;      // limit ฝั่งลบ
 const int PIN_PX2 = 38;      // จุด home (อยู่ระหว่าง PX1 กับ PX3)
 const int PIN_PX3 = 39;      // limit ฝั่งบวก
@@ -85,6 +89,7 @@ ESP32Encoder encoder;
 bool homed = false;
 bool movingPositive = true;        // ทิศที่กำลังวิ่ง (ใช้เช็ค limit ฝั่งที่ถูก)
 bool wasRunning = false;           // ใช้จับจังหวะ "เพิ่งหมุนเสร็จ"
+bool motorEnabled = false;         // สถานะขา ENA ที่ software สั่งไปจริง (พอร์ตจาก Final_stepper_encoder.ino)
 
 // ผลลัพธ์ของ runUntil() — ต้องประกาศไว้ก่อนฟังก์ชันแรก (กัน error ของ Arduino IDE)
 enum RunResult { FOUND, HIT_LIMIT, TIMEOUT };
@@ -136,8 +141,23 @@ void applySpeed(float mmPerSec, float mmPerSec2) {
   stepper->applySpeedAcceleration();     // มีผลทันทีแม้กำลังหมุนอยู่
 }
 
+// ----- Enable / Disable มอเตอร์ (ขา ENA) — พอร์ตมาจาก Final_stepper_encoder.ino -----
+void setMotorEnabled(bool on) {
+  if (on) stepper->enableOutputs();
+  else    stepper->disableOutputs();
+  motorEnabled = on;
+}
+
+// ใช้ก่อนทุกคำสั่งเคลื่อนที่: ถ้า disable อยู่ จะส่ง pulse ไปแต่มอเตอร์ไม่หมุน (ไม่ขยับ) → ตำแหน่งเพี้ยน
+bool requireEnabled() {
+  if (motorEnabled) return true;
+  Serial.println("มอเตอร์ถูก Disable อยู่ (สั่ง N เพื่อ Enable ก่อน) — เช็คสาย ENA/ไฟ TB6600 ด้วยถ้าสั่ง N แล้วยังไม่ขยับ");
+  return false;
+}
+
 // ไปตำแหน่ง absolute (mm)
 void goToMM(float targetMM) {
+  if (!requireEnabled()) return;
   long target = mmToSteps(targetMM);
   long now    = stepper->getCurrentPosition();
   if (target == now) return;
@@ -152,6 +172,7 @@ void goToMM(float targetMM) {
 
 // เลื่อนแบบ relative (mm)
 void moveByMM(float deltaMM) {
+  if (!requireEnabled()) return;
   goToMM(positionMM() + deltaMM);
 }
 
@@ -214,6 +235,7 @@ RunResult runUntil(bool positive, int sensorPin, bool wantOn, float mmPerSec) {
 }
 
 bool homePX2() {
+  if (!requireEnabled()) return false;
   Serial.println("Homing ไป PX2...");
   homed = false;
   const bool toward = HOME_FROM_PX1_SIDE;   // ทิศสุดท้ายที่เข้าหา PX2 (true = ทางบวก)
@@ -289,6 +311,7 @@ void printPosition() {
 
 void printStatus() {
   Serial.println("----------- สถานะ -----------");
+  Serial.printf("  Motor:   %s\n", motorEnabled ? "Enabled" : "DISABLED (ปล่อยฟรี)");
   Serial.printf("  Homed:   %s\n", homed ? "yes" : "NO");
   printPosition();
   Serial.printf("  ความเร็ว: %.2f mm/s | ความเร่ง: %.1f mm/s²\n", speedMM, accelMM);
@@ -308,6 +331,7 @@ void printHelp() {
   Serial.println("  X          หยุด (ลดความเร็วตามทางลาด)");
   Serial.println("  Z          ตั้งตรงนี้เป็น 0");
   Serial.println("  S          สถานะ");
+  Serial.println("  N          Enable / Disable มอเตอร์ (เช็ค ENA)");
   Serial.println();
 }
 
@@ -379,6 +403,12 @@ void handleCommand(String line) {
       printStatus();
       break;
 
+    case 'N':
+      if (stepper->isRunning()) { Serial.println("หยุดมอเตอร์ก่อน (X)"); break; }
+      setMotorEnabled(!motorEnabled);
+      Serial.println(motorEnabled ? "มอเตอร์ Enable แล้ว" : "มอเตอร์ Disable แล้ว (ปล่อยฟรี หมุนด้วยมือได้)");
+      break;
+
     default:
       Serial.println("ไม่รู้จักคำสั่ง");
       printHelp();
@@ -415,6 +445,11 @@ void setup() {
     while (true) delay(1000);
   }
   stepper->setDirectionPin(PIN_DIR);     // DIR = HIGH → ตำแหน่งเพิ่ม (ไปทาง PX3)
+
+  // Enable (TB6600 ENA) — พอร์ตจาก Final_stepper_encoder.ino: คุม enable เองแทนที่จะปล่อยลอย
+  stepper->setEnablePin(PIN_ENA, ENA_ACTIVE_LOW);
+  stepper->setAutoEnable(false);
+  setMotorEnabled(ENABLE_ON_BOOT);
   applySpeed(speedMM, accelMM);
 
   Serial.println("=== Lead screw controller ===");

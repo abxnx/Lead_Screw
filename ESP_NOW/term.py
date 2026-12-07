@@ -2,7 +2,7 @@
 """
 term.py — ใช้แทน Serial Monitor: ส่ง/รับที่ serial port เดียวกัน + บันทึก CSV + พล็อตสด
 
-  python term.py                       ไม่ใส่ port = ลิสต์ให้เลือก
+  python term.py   ๅ                    ไม่ใส่ port = ลิสต์ให้เลือก
   python term.py COM5                  เปิด terminal + กราฟ
   python term.py COM5 --no-plot        terminal อย่างเดียว
   python term.py /dev/ttyACM0 --show-data   พิมพ์บรรทัด D ด้วย (เยอะมาก 100 บรรทัด/วินาที)
