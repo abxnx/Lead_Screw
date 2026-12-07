@@ -39,6 +39,12 @@
   และ Disable มอเตอร์ (ENA) → ตัดไฟเข้า stepper ทันทีตั้งแต่ใน interrupt
   ระหว่างที่ยังกดค้าง จะไม่รับคำสั่งใหม่ ปล่อยปุ่มก่อน แล้วสั่ง N เพื่อ Enable มอเตอร์กลับ
   Homing ที่ถูก STOP ขัด → สถานะเป็น "ยังไม่ homed" ต้อง H ใหม่
+
+  Homing (กลับทิศครั้งเดียว):
+    1) วิ่งเร็วออกจาก PX2 (ทิศถอย) จนข้าม PX2 → จำตำแหน่ง "ขอบ" ที่ PX2 ดับ แล้วค่อย ๆ ลดความเร็ว
+    2) กลับทิศ (ครั้งเดียว) วิ่งเร็วเข้าหาขอบ → ลดเป็นความเร็วช้าก่อนถึงขอบ HOME_SLOW_ZONE_MM
+    3) PX2 ติด → จำค่า encoder ตรงนั้น แล้ววิ่งต่อทิศเดิมไปจุด 0 (= ขอบ + HOME_OFFSET_MM) แล้วหยุดนุ่ม ๆ
+    ถ้าเคย homed แล้วและรู้ว่าอยู่ฝั่งก่อนถึง PX2 → ข้ามขั้น 1 (ไม่กลับทิศเลย)
   (ถ้ายังไม่ได้ต่อปุ่ม ให้ตั้ง USE_STOP_BTN = false)
 
   ตำแหน่งยึดตาม encoder เป็นหลัก:
@@ -113,16 +119,14 @@ const float MAX_SPEED_MM = 30.0;   // กันพิมพ์ค่าเกิ
 const float MAX_ACCEL_MM = 500.0;
 
 // ----- Homing -----
-const float HOME_FAST_MM   = 30.0;   // ความเร็วตอนค้นหา PX2
-const float HOME_MID_MM    = 5.0;    // ความเร็วตอนถอยออกจาก PX2 (ก่อนเข้าหาช้า)
-const float HOME_SLOW_MM   = 0.5;   // ความเร็วตอนเข้าหา PX2 รอบสุดท้าย (ช้า = แม่น)
-const float HOME_ACCEL_MM  = 200.0; // ความเร่ง/ลดความเร็วตอน homing (mm/s²)
-//   ช่วงเร็ว: เจอ PX2 แล้ว "ค่อย ๆ ลดความเร็ว" แทนการหยุดกระชาก → วิ่งเลยไปอีก ≈ v²/(2a)
-//   = 30²/(2×200) ≈ 2.3 mm  (มากขึ้น = นุ่มขึ้นแต่เลยไกลขึ้น, ต้องมีที่ว่างก่อนถึง limit)
-//   ช่วงช้า (เข้าหา PX2 รอบสุดท้าย) ยังหยุดทันที เพื่อให้จุด 0 แม่นเหมือนเดิม
-const float HOME_BACKOFF_MM = 1.0;  // ถอยออกจาก PX2 ก่อนเข้าหาช้า
-const float HOME_OFFSET_MM = 1.7;   // ใช้คำสั่ง O ช่วยหาค่าใหม่
+const float HOME_FAST_MM   = 30.0;   // ความเร็วตอนค้นหา / วิ่งเข้าหา PX2
+const float HOME_SLOW_MM   = 2;      // ความเร็วตอนแตะขอบ PX2 (ช้า = แม่น)
+const float HOME_ACCEL_MM  = 200.0;  // ความเร่ง/ลดความเร็วตอน homing (mm/s²) — น้อยลง = นุ่มขึ้น
+const float HOME_SLOW_ZONE_MM  = 1.0;  // ระยะที่วิ่งด้วยความเร็วช้าก่อนถึงขอบ PX2
+const float HOME_EST_MARGIN_MM = 1.0;  // (กรณีเคย homed) ต้องอยู่ห่างขอบอย่างน้อยเท่านี้ถึงจะข้ามขั้นค้นหา
+const float HOME_OFFSET_MM = 1.7;    // จุด 0 อยู่ห่างจากขอบ PX2 เท่านี้ (ทางบวก) — ใช้คำสั่ง O ช่วยหาค่าใหม่
 const bool  HOME_FROM_PX1_SIDE = true;   // true = เข้าหา PX2 จากฝั่ง PX1 ทุกครั้ง
+//   วิ่งเลยหลังเจอขอบตอนค้นหา ≈ v²/(2a) = 30²/(2×200) ≈ 2.3 mm  (ต้องมีที่ว่างก่อนถึง limit)
 
 
 // ----- Limit -----
@@ -184,8 +188,8 @@ unsigned long lastChangeMs = 0;
 volatile bool stopRequested = false;
 bool stopReported = false;
 
-// ผลลัพธ์ของ runUntil() — ต้องประกาศไว้ก่อนฟังก์ชันแรก (กัน error ของ Arduino IDE)
-enum RunResult { FOUND, HIT_LIMIT, TIMEOUT, STOPPED };
+// ผลลัพธ์ของขั้นตอน homing — ต้องประกาศไว้ก่อนฟังก์ชันแรก (กัน error ของ Arduino IDE)
+enum HomeResult { H_FOUND, H_LIMIT, H_TIMEOUT, H_STOPPED, H_NEED_SEARCH };
 
 
 // ================================================================
@@ -489,112 +493,165 @@ bool waitMove() {
 //  9) Homing ไปที่ PX2
 // ================================================================
 
-// วิ่งไปทิศ positive ที่ความเร็ว mmPerSec จนกว่า sensorPin จะเป็น wantOn
-// หยุดถ้าชน limit ฝั่งที่วิ่งไป หรือกด STOP  (ฟังก์ชันนี้ block จนหยุด)
-//   smoothStop = true  → เจอ sensor แล้วลดความเร็วตามทางลาด (นุ่ม แต่เลยจุดไปนิดหน่อย)
-//   smoothStop = false → เจอ sensor แล้วหยุดทันที (ใช้ตอนช้า เพื่อความแม่น)
-//   ชน limit หรือกด STOP → หยุดทันทีเสมอ (ความปลอดภัยมาก่อน)
-RunResult runUntil(bool positive, int sensorPin, bool wantOn, float mmPerSec, bool smoothStop) {
-  if (stopRequested)             return STOPPED;
-  if (isOn(sensorPin) == wantOn) return FOUND;
-  if (limitAhead(positive))      return HIT_LIMIT;
+void correctToTarget();            // ประกาศล่วงหน้า (ตัวฟังก์ชันอยู่ในหัวข้อ 11)
 
-  applySpeed(mmPerSec, HOME_ACCEL_MM);
+void runDir(bool positive) {
   movingPositive = positive;
   if (positive) stepper->runForward();
   else          stepper->runBackward();
+}
 
-  RunResult result = TIMEOUT;
-  unsigned long start = millis();
-  while (true) {
-    if (stopRequested)             { result = STOPPED;   break; }
-    if (isOn(sensorPin) == wantOn) { result = FOUND;     break; }
-    if (limitAhead(positive))      { result = HIT_LIMIT; break; }
-    if (millis() - start > 120000) { result = TIMEOUT;   break; }   // กันวิ่งไม่หยุด 2 นาที
+void hardStop() {                  // หยุดทันที (ชน limit / STOP)
+  stepper->forceStop();
+  while (stepper->isRunning()) delay(1);
+}
+
+void smoothStop(bool dir) {        // ลดความเร็วตามทางลาด (ยังเช็ค STOP / limit ระหว่างลด)
+  stepper->stopMove();
+  while (stepper->isRunning()) {
+    if (stopRequested || limitAhead(dir)) { hardStop(); return; }
     delay(1);
   }
+}
 
-  if (result == FOUND && smoothStop) {
-    stepper->stopMove();                     // ลดความเร็วตามทางลาด ไม่กระชาก
-    while (stepper->isRunning()) {
-      if (stopRequested || limitAhead(positive)) { stepper->forceStop(); break; }
-      delay(1);
-    }
-  } else {
-    stepper->forceStop();
+// ขั้น 1: วิ่งเร็วไปทิศถอย จนข้าม PX2 → edgeStep = ตำแหน่งที่ PX2 ดับ (ขอบที่ขาเข้าหาจะชน)
+HomeResult seekEdgeAway(long &edgeStep) {
+  const bool away = !HOME_FROM_PX1_SIDE;
+  if (stopRequested)    return H_STOPPED;
+  if (limitAhead(away)) return H_LIMIT;
+
+  bool seenOn = isOn(PIN_PX2);
+  applySpeed(HOME_FAST_MM, HOME_ACCEL_MM);
+  runDir(away);
+
+  HomeResult r = H_TIMEOUT;
+  unsigned long start = millis(), lastYield = millis();
+  while (true) {
+    if (stopRequested)    { r = H_STOPPED; break; }
+    if (limitAhead(away)) { r = H_LIMIT;   break; }
+    if (isOn(PIN_PX2)) seenOn = true;
+    else if (seenOn) { edgeStep = stepper->getCurrentPosition(); r = H_FOUND; break; }
+    if (millis() - start > 120000) break;                         // กันวิ่งไม่หยุด 2 นาที
+    if (millis() - lastYield >= 50) { delay(1); lastYield = millis(); }
   }
-  while (stepper->isRunning()) delay(1);
-  if (stopRequested) return STOPPED;
-  return result;
+  if (r == H_FOUND) smoothStop(away);
+  else              hardStop();
+  return stopRequested ? H_STOPPED : r;
+}
+
+// ขั้น 2–3: วิ่งเข้าหาขอบ (เร็ว → ช้าก่อนถึงขอบ) พอ PX2 ติดก็วิ่งต่อไปจุด 0 ทิศเดิม
+//   haveEdge = false → ยังไม่รู้ตำแหน่งขอบ: วิ่งเร็วจนเจอ PX2 แล้วคืน H_NEED_SEARCH (ต้องค้นหาใหม่)
+HomeResult approachEdge(bool haveEdge, long edgeStep, long &trigCount) {
+  const bool toward = HOME_FROM_PX1_SIDE;
+  const long sgn    = toward ? 1 : -1;
+  if (stopRequested)      return H_STOPPED;
+  if (isOn(PIN_PX2))      return H_NEED_SEARCH;    // อยู่บน PX2 → ต้องถอยออกก่อน
+  if (limitAhead(toward)) return H_LIMIT;
+
+  const float vf = HOME_FAST_MM, vs = HOME_SLOW_MM;
+  const long slowZone = mmToSteps((vf * vf - vs * vs) / (2.0 * HOME_ACCEL_MM) + HOME_SLOW_ZONE_MM);
+  bool fast = !haveEdge || sgn * (edgeStep - (long)stepper->getCurrentPosition()) > slowZone;
+  applySpeed(fast ? vf : vs, HOME_ACCEL_MM);
+  runDir(toward);
+
+  HomeResult r = H_TIMEOUT;
+  long trigStep = 0;
+  unsigned long start = millis(), lastYield = millis();
+  while (true) {
+    if (stopRequested)      { r = H_STOPPED; break; }
+    if (limitAhead(toward)) { r = H_LIMIT;   break; }
+    long pos = stepper->getCurrentPosition();
+    if (fast && haveEdge && sgn * (edgeStep - pos) <= slowZone) {
+      applySpeed(vs, HOME_ACCEL_MM);              // ลดเป็นความเร็วช้าโดยไม่หยุด
+      fast = false;
+    }
+    if (isOn(PIN_PX2)) {
+      trigCount = encCount();                     // จำค่า encoder ณ จังหวะที่ PX2 ติดพอดี
+      trigStep  = pos;
+      r = (haveEdge && !fast) ? H_FOUND : H_NEED_SEARCH;   // เจอตอนยังเร็ว = ไม่แม่น → ค้นหาใหม่
+      break;
+    }
+    if (millis() - start > 120000) break;
+    if (millis() - lastYield >= 50) { delay(1); lastYield = millis(); }
+  }
+
+  if (r == H_NEED_SEARCH) { smoothStop(toward); return stopRequested ? H_STOPPED : r; }
+  if (r != H_FOUND)       { hardStop();          return stopRequested ? H_STOPPED : r; }
+
+  // วิ่งต่อทิศเดิมไปจุด 0 (= ขอบ + HOME_OFFSET_MM) แล้วหยุดนุ่ม ๆ — ไม่ต้องกลับทิศ
+  long target = trigStep + mmToSteps(HOME_OFFSET_MM);
+  applySpeed(HOME_FAST_MM, HOME_ACCEL_MM);
+  movingPositive = (target > trigStep);
+  stepper->moveTo(target);
+  while (stepper->isRunning()) {
+    if (stopRequested)              { hardStop(); return H_STOPPED; }
+    if (limitAhead(movingPositive)) { hardStop(); return H_LIMIT; }
+    delay(1);
+  }
+  return H_FOUND;
+}
+
+bool homeFail(const char* msg) {
+  if (msg) Serial.println(msg);
+  else     reportStop("homing");
+  applySpeed(speedMM, accelMM);
+  return false;
 }
 
 bool homePX2() {
   if (!requireEnabled()) return false;
   Serial.println("Homing ไป PX2...");
-  homed  = false;
-  haveTarget = false;
-  const bool toward = HOME_FROM_PX1_SIDE;   // ทิศสุดท้ายที่เข้าหา PX2 (true = ทางบวก)
-  const bool away   = !toward;
-  RunResult r;
+  syncIfIdle();
+  const long sgn = HOME_FROM_PX1_SIDE ? 1 : -1;
 
-  // ขั้น 1: พาไปอยู่ฝั่ง "ก่อนถึง" PX2   (เร็ว + ลดความเร็วนุ่ม ๆ)
-  if (isOn(PIN_PX2)) {
-    r = runUntil(away, PIN_PX2, false, HOME_FAST_MM, true);    // อยู่บน PX2 → ถอยจนดับ
-    if (r == STOPPED) { reportStop("homing"); return false; }
-    if (r != FOUND) { Serial.println("ERROR: ถอยออกจาก PX2 ไม่ได้"); return false; }
-  } else {
-    r = runUntil(away, PIN_PX2, true, HOME_FAST_MM, true);     // ไม่รู้อยู่ฝั่งไหน → วิ่งไปทางถอยก่อน
-    if (r == STOPPED) { reportStop("homing"); return false; }
-    if (r == FOUND) {
-      r = runUntil(away, PIN_PX2, false, HOME_FAST_MM, true);  // เจอ PX2 = เดิมอยู่อีกฝั่ง → วิ่งผ่านไป
-      if (r == STOPPED) { reportStop("homing"); return false; }
-      if (r != FOUND) { Serial.println("ERROR: ผ่าน PX2 ไม่ได้"); return false; }
-    } else if (r == TIMEOUT) {
-      Serial.println("ERROR: ไม่เจอทั้ง PX2 และ limit"); return false;
+  // เคย homed แล้ว → รู้ตำแหน่งขอบ PX2 โดยประมาณ (= -HOME_OFFSET_MM)
+  // ถ้าอยู่ฝั่งก่อนถึง PX2 ชัดเจน → ไม่ต้องถอยค้นหา วิ่งเข้าหาได้เลย
+  bool haveEdge = false, needSearch = true;
+  long edgeStep = 0;
+  if (homed && !isOn(PIN_PX2)) {
+    long est = -mmToSteps(HOME_OFFSET_MM);
+    if (sgn * (est - (long)stepper->getCurrentPosition()) > mmToSteps(HOME_EST_MARGIN_MM)) {
+      haveEdge = true; edgeStep = est; needSearch = false;
     }
-    // r == HIT_LIMIT → ชน limit ฝั่งถอย = อยู่ถูกฝั่งแล้ว
   }
+  homed = false;
+  haveTarget = false;
 
-  // ขั้น 2: วิ่งเข้าหา PX2 (เร็ว) — เจอแล้วค่อย ๆ ลดความเร็ว อาจเลย PX2 ไปนิดหน่อย
-  r = runUntil(toward, PIN_PX2, true, HOME_FAST_MM, true);
-  if (r == STOPPED) { reportStop("homing"); return false; }
-  if (r != FOUND) { Serial.println("ERROR: ไม่เจอ PX2 — เช็ค sensor หรือทิศมอเตอร์"); return false; }
+  long trigCount = 0;
+  HomeResult r = H_TIMEOUT;
+  for (int attempt = 0; attempt < 4; attempt++) {
+    if (needSearch) {
+      r = seekEdgeAway(edgeStep);
+      if (r == H_STOPPED) return homeFail(nullptr);
+      if (r == H_FOUND)      haveEdge = true;
+      else if (r == H_LIMIT) haveEdge = false;   // ชน limit ฝั่งถอย = อยู่ฝั่งก่อนถึง PX2 แต่ยังไม่รู้ตำแหน่งขอบ
+      else return homeFail("ERROR: ไม่เจอทั้ง PX2 และ limit");
+    }
+    r = approachEdge(haveEdge, edgeStep, trigCount);
+    if (r == H_FOUND)   break;
+    if (r == H_STOPPED) return homeFail(nullptr);
+    if (r == H_TIMEOUT) return homeFail("ERROR: หา PX2 ไม่เจอ (หมดเวลา)");
+    if (r == H_LIMIT && needSearch && haveEdge)
+      return homeFail("ERROR: ไม่เจอ PX2 (ชน limit อีกฝั่ง) — เช็ค sensor หรือทิศมอเตอร์");
+    needSearch = true;                           // ค่าประมาณผิด / ยังไม่รู้ขอบ → ค้นหาใหม่
+    haveEdge   = false;
+  }
+  if (r != H_FOUND) return homeFail("ERROR: homing ไม่สำเร็จ");
 
-  // ขั้น 3: ถอยกลับ (ความเร็วกลาง) ให้ผ่าน PX2 จนดับ แล้วถอยเพิ่มอีกนิด
-  //   ถ้าขั้น 2 ลดความเร็วจนเลย PX2 ไปแล้ว → ถอยกลับมาให้ PX2 ติดก่อน แล้วถอยต่อจนดับ
-  r = runUntil(away, PIN_PX2, true, HOME_MID_MM, true);
-  if (r == STOPPED) { reportStop("homing"); return false; }
-  if (r != FOUND) { Serial.println("ERROR: ถอยกลับหา PX2 ไม่เจอ"); return false; }
-  r = runUntil(away, PIN_PX2, false, HOME_MID_MM, true);
-  if (r == STOPPED) { reportStop("homing"); return false; }
-  if (r != FOUND) { Serial.println("ERROR: PX2 ไม่ดับตอนถอย"); return false; }
-  applySpeed(HOME_MID_MM, HOME_ACCEL_MM);
-  movingPositive = away;
-  stepper->move(away ? mmToSteps(HOME_BACKOFF_MM) : -mmToSteps(HOME_BACKOFF_MM));
-  if (!waitUntilStopped()) { reportStop("homing"); return false; }
-
-  // ขั้น 4: เข้าหา PX2 ช้า ๆ → ได้จุด 0 ที่ตรงเดิมทุกครั้ง
-  r = runUntil(toward, PIN_PX2, true, HOME_SLOW_MM, false);   // หยุดทันทีที่ PX2 ติด
-  if (r == STOPPED) { reportStop("homing"); return false; }
-  if (r != FOUND) { Serial.println("ERROR: หา PX2 ไม่เจอตอนเข้าช้า"); return false; }
-
-  // ขั้น 5: ตอนนี้อยู่ตรงจุดที่ PX2 ติด
-  //   จุดนี้อยู่ห่างจากจุด 0 ที่ต้องการ = -HOME_OFFSET_MM
-  //   → บอก library ว่า "ตอนนี้อยู่ที่ -offset" แล้วสั่งไปที่ 0
+  // ตั้งจุด 0: ตำแหน่ง encoder นับจาก "จุดที่ PX2 ติด + HOME_OFFSET_MM"
   waitEncoderSettle();
-  stepper->setCurrentPosition(mmToSteps(-HOME_OFFSET_MM));
-  encoder.setCount(lround(-HOME_OFFSET_MM * ENC_COUNTS_PER_MM) * ENC_SIGN);
-
-  // ขั้น 6: เลื่อนไปจุด 0 จริง (ถ้า offset = 0 จะไม่ขยับ)
-  applySpeed(HOME_FAST_MM, HOME_ACCEL_MM);
-  movingPositive = (HOME_OFFSET_MM > 0);
-  stepper->moveTo(0);
-  if (!waitUntilStopped()) { reportStop("homing"); applySpeed(speedMM, accelMM); return false; }
-  waitEncoderSettle();
+  long zeroCount = trigCount + lround(HOME_OFFSET_MM * ENC_COUNTS_PER_MM);
+  encoder.setCount((encCount() - zeroCount) * ENC_SIGN);
+  syncIfIdle();
 
   applySpeed(speedMM, accelMM);
+  moveTarget = 0;
+  correctToTarget();                             // เก็บเศษให้ตรง 0 ตาม encoder (ปกติแทบไม่ขยับ)
+  syncIfIdle();
+
   homed = true;
-  Serial.printf("Homed → ตำแหน่ง = 0 mm (ห่างจาก PX2 %+.3f mm)\n", HOME_OFFSET_MM);
+  Serial.printf("Homed → ตำแหน่ง = 0 mm (ห่างจากขอบ PX2 %+.3f mm) | encoder = %ld count\n",
+                HOME_OFFSET_MM, encCount());
   saveState(true);
   return true;
 }
