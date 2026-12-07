@@ -32,6 +32,10 @@ static const long HOME_OFFSET_STEPS = 372;
 
 static const float START_SPEED_MM = 0.5f;   // ความเร็วก้าวแรกของทางลาด (mm/s)
 
+// ขา ENA ของ TB6600 (ยืนยันจริงแล้วว่าต่อที่ PIN_ENA = GPIO14 — ดู config.h)
+// ENA- ต่อลง GND, ENA+ เข้า GPIO14 → ตาม arduino_code/Final_stepper_encoder.ino: LOW = Enable
+static const bool ENA_ACTIVE_LOW = true;
+
 static long  position    = 0;      // ตำแหน่ง stepper ปัจจุบัน (steps), 0 = home
 static bool  homedFlag   = false;
 static bool  movingFlag  = false;
@@ -142,11 +146,15 @@ void motionInit() {
     pinMode(PIN_PUL, OUTPUT);
     pinMode(PIN_DIR, OUTPUT);
     digitalWrite(PIN_PUL, LOW);
+
+    pinMode(PIN_ENA, OUTPUT);
+    motionEnableDriver(); // enable ตั้งแต่เปิดเครื่อง (ตรงกับ ENABLE_ON_BOOT=true ของ Final_stepper_encoder.ino)
 }
 
 bool motionIsHomed() { return homedFlag; }
 
 void motionStartHoming() {
+    motionEnableDriver(); // เผื่อเคยโดน motionDisableDriver() จาก FAULT ครั้งก่อน ต้อง Enable ก่อนขยับ
     movingFlag = true;
     homedFlag  = false;
     const bool toward = HOME_APPROACH_POSITIVE;
@@ -228,9 +236,14 @@ void motionEmergencyStop() {
 }
 
 void motionDisableDriver() {
-    // หมายเหตุ: วงจรจริงไม่ได้ต่อขา ENA ของ TB6600 แยกไว้ (ดู README) จึงไม่มีขาให้ปลดไฟจริง
-    // ทำหน้าที่แทนคือล้างสถานะ homed เพื่อบังคับให้ home ใหม่ก่อนเคลื่อนที่ต่อ ตาม R7
+    // ตัดไฟ driver จริงทาง ENA (ปล่อยแกนอิสระ) + ล้างสถานะ homed เพื่อบังคับให้ home ใหม่ก่อน
+    // เคลื่อนที่ต่อ ตาม R7
+    digitalWrite(PIN_ENA, ENA_ACTIVE_LOW ? HIGH : LOW); // HIGH (เมื่อ ACTIVE_LOW) = Disable
     homedFlag = false;
+}
+
+void motionEnableDriver() {
+    digitalWrite(PIN_ENA, ENA_ACTIVE_LOW ? LOW : HIGH); // LOW (เมื่อ ACTIVE_LOW) = Enable
 }
 
 void motionUpdate() {

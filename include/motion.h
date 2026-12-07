@@ -27,8 +27,12 @@ void motionSetSpeed(float speedMmS);
 // หยุดทันที (ใช้ตอน soft/hard limit หรือ E-stop ตาม R2, R7)
 void motionEmergencyStop();
 
-// ปลด ENA (หลัง E-stop ต้อง home ใหม่ก่อนทำงานต่อ ตาม R7)
+// ปลด ENA (ตัดไฟ driver จริงทาง PIN_ENA) + ล้างสถานะ homed
+// (หลัง E-stop/FAULT ต้อง home ใหม่ก่อนทำงานต่อ ตาม R7)
 void motionDisableDriver();
+
+// สั่ง ENA กลับมา Enable (ใช้ตอนเริ่ม homing ใหม่ หลังเคยโดน motionDisableDriver() มา)
+void motionEnableDriver();
 
 // ต้องเรียกถี่ ๆ ใน loop() เพื่อเดินทางลาดความเร็วและตรวจสถานะการเคลื่อนที่
 void motionUpdate();

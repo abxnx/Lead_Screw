@@ -12,6 +12,8 @@
 // ---------- Pin map: TB6600 (PUL/DIR/ENA) ----------
 #define PIN_PUL 10 // PUL+
 #define PIN_DIR 11 // DIR+
+#define PIN_ENA 14 // TB6600 ENA+ (ENA- ต่อลง GND) — ยืนยันจาก arduino_code/Final_stepper_encoder.ino
+                   // LOW = Enable (มอเตอร์ทำงาน/ยึดแกน), HIGH = Disable (ปล่อยอิสระ หมุนด้วยมือได้)
 
 // ---------- Pin map: Proximity sensor (ผ่าน DST-1R4P-N) ----------
 #define PIN_SENSOR_LEFT 37  // เซนเซอร์ซ้ายสุด (Left End-Stop)

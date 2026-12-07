@@ -28,7 +28,7 @@ Department of Electrical Engineering, Faculty of Engineering, Chulalongkorn Univ
 |---|---|---|
 | PUL | 10 | PUL+ ไป TB6600 |
 | DIR | 11 | DIR+ ไป TB6600 |
-| ENA | ไม่ได้ใช้ | ไม่ได้ต่อ/ควบคุมแยก (TB6600 enable ค้างไว้) |
+| ENA | 14 | ENA+ ไป TB6600 (ENA- ลง GND), LOW = Enable / HIGH = Disable — ควบคุมใน `src/motion.cpp` |
 | Sensor ซ้าย (limit) | 37 | SN04-N ผ่าน DST-1R4P-N, active-high |
 | Sensor กลาง (home) | 38 | SN04-N ผ่าน DST-1R4P-N, active-high |
 | Sensor ขวา (limit) | 39 | SN04-N ผ่าน DST-1R4P-N, active-high |
