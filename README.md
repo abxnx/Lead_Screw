@@ -2,127 +2,132 @@
 
 2102633 Special Problems in Electrical Engineering III (Mechatronics) — 1/2026
 Department of Electrical Engineering, Faculty of Engineering, Chulalongkorn University
+อาจารย์ผู้สอน: ณัทกร เกษมสําราญ
 
-**ชื่อโครงงาน:** Lead Screw Linear Stage
+ระบบแกนเชิงเส้นแบบ lead screw ควบคุมตำแหน่งด้วยบอร์ด Cucumber RS (ESP32-S2) ใช้สเต็ปเปอร์มอเตอร์ NEMA17 (17HS3401-A) + ไดรเวอร์ TB6600, rotary encoder HN3806-AB-600N ที่ปลาย lead screw และ proximity sensor SN04-N 3 ตัว (limit ซ้าย / home / limit ขวา) ผ่านโมดูล DST-1R4P-N
 
-ระบบแกนเชิงเส้นแบบ lead screw ควบคุมตำแหน่งด้วยบอร์ด Cucumber RS (ESP32-S2)
-ใช้สเต็ปเปอร์มอเตอร์ NEMA17 + ไดรเวอร์ TB6600, rotary encoder ที่ปลาย lead screw
-และ proximity sensor 3 จุด (home / limit ซ้าย / limit ขวา)
+## สมาชิก
 
-## สารบัญเอกสารในโฟลเดอร์นี้
-
-| ไฟล์ | เนื้อหา |
+| ชื่อ | บทบาท |
 |---|---|
-| `docs/01_design_review.md` | คำตอบคำถามออกแบบ 8 ข้อ สำหรับ Design Review (M1) |
-| `docs/02_test_plan.md` | แผนการทดสอบ T1–T7 + ส่วนขยาย |
-| `docs/03_roles.md` | ตารางบทบาท, contribution table, log การประชุม |
-| `docs/04_risk_register.md` | รายการความเสี่ยง |
-| `docs/05_calibration.md` | ค่า L, steps/mm, counts/mm และผลยืนยัน |
-| `include/config.h` | **Pin map และค่าคาลิเบรตตัวจริงที่ firmware ใช้** (ต้องตรงกับ Design Review เสมอ) |
-| `src/` | โค้ด firmware แยกเป็นโมดูล |
-| `data/` | ข้อมูลดิบจากการทดสอบ T1–T7 (CSV ฯลฯ) |
+| Chalemkriet Wongprasit | สร้าง Git รวบรวมโค้ด จัดหมวดหมู่เอกสาร merge ทุกส่วนเข้าด้วยกัน |
+| Nattanon Wannasiri | หัวหน้ากลุ่ม ดูแลการต่อฮาร์ดแวร์ เขียนโค้ด Encoder และ Interrupt จัดทำรายงาน |
+| Chayapat Osananon | โค้ด Encoder ตรวจความปลอดภัยของระบบไฟ รวมโค้ด encoder + stepper จัดทำรายงาน |
+| Jirayu Puangwassana | ฮาร์ดแวร์ calibrate stepper/encoder โค้ด stepper ดูแล EN จัดทำรายงาน |
+| Metheewat Monthatip | ฮาร์ดแวร์ ภารกิจพิเศษ ESP-NOW สไลด์นำเสนอ |
+| Matawin Poolperm | กราฟเรียลไทม์ของ ESP-NOW สไลด์นำเสนอ |
 
-## Pin Map (สรุป — รายละเอียดและเหตุผลอยู่ใน `docs/01_design_review.md`)
+ภารกิจพิเศษ ESP-NOW ทำโดย Metheewat และ Matawin ร่วมกัน การ commit ใน git อยู่ภายใต้บัญชี `metheewatmm` บัญชีเดียว รายละเอียดอยู่ใน `docs/03_roles.md`
+
+## โครงสร้าง repository
+
+| พาธ | เนื้อหา |
+|---|---|
+| `firmware/lead_screw/` | firmware ของ Slave (Cucumber RS) แยกโมดูล: `config.h`, `state_machine`, `position`, `sensors`, `storage`, `motion`, `homing`, `report`, `ui`, `espnow_link`, `protocol.h`, `lead_screw.ino` |
+| `firmware/master/` | firmware ของ Master (ESP32) สำหรับสั่งงานไร้สายผ่าน ESP-NOW |
+| `tools/term.py` | แทน Serial Monitor: ส่งคำสั่ง บันทึก CSV พล็อตสด |
+| `tools/analyze_log.py` | สรุปสถิติ log (X5) |
+| `data/` | ข้อมูลดิบจากการทดสอบ |
+| `docs/` | เอกสาร Design Review, test plan, roles, risk, calibration, ESP-NOW |
+| `archive/` | โค้ดรุ่นก่อนหน้า (ไม่ใช้ build) |
+| `platformio.ini` | การ build ด้วย PlatformIO |
+
+## Pin Map
 
 | สัญญาณ | GPIO | หมายเหตุ |
 |---|---|---|
 | PUL | 10 | PUL+ ไป TB6600 |
 | DIR | 11 | DIR+ ไป TB6600 |
-| ENA | 14 | ENA+ ไป TB6600 (ENA- ลง GND), LOW = Enable / HIGH = Disable — ควบคุมใน `src/motion.cpp` |
-| Sensor ซ้าย (limit) | 37 | SN04-N ผ่าน DST-1R4P-N, active-high |
-| Sensor กลาง (home) | 38 | SN04-N ผ่าน DST-1R4P-N, active-high |
-| Sensor ขวา (limit) | 39 | SN04-N ผ่าน DST-1R4P-N, active-high |
-| Encoder A | 12 | OUTA (สีขาว) ผ่าน PC817/EL817 |
-| Encoder B | 13 | OUTB (สีเขียว) ผ่าน PC817/EL817 |
-| E-Stop | 9 | ขาหนึ่ง -> GPIO9, อีกขา -> GND (internal pull-up, NC switch) |
+| ENA | 14 | ENA+ ไป TB6600, LOW = enable |
+| PX1 (limit ซ้าย / ค่าลบ) | 37 | SN04-N ผ่าน DST-1R4P-N |
+| PX2 (home) | 38 | SN04-N ผ่าน DST-1R4P-N |
+| PX3 (limit ขวา / ค่าบวก) | 39 | SN04-N ผ่าน DST-1R4P-N |
+| Encoder A | 13 | ผ่าน PC817/EL817 + pull-up 4.7 kΩ |
+| Encoder B | 12 | ผ่าน PC817/EL817 + pull-up 4.7 kΩ |
+| STOP | 9 | สวิตช์ NC ลง GND, interrupt |
 
-ห้ามใช้ (ตามข้อ 2.3 ของเอกสารโครงงาน): GPIO0, GPIO45, GPIO46 (strapping),
-GPIO19/20 (USB D-/D+), GPIO26 (flash CS), GPIO18 (RGB LED บนบอร์ด),
-GPIO40/41 (I2C เซนเซอร์บนบอร์ด) — ใช้ได้เฉพาะเมื่อเข้าใจผลกระทบแล้ว
+## ค่าคาลิเบรต
 
-## ค่าคาลิเบรตที่ใช้จริง
+| ค่า | ผล |
+|---|---|
+| Lead (L) | 4 mm/รอบ |
+| Microstep | 4 (S1=OFF, S2=ON, S3=OFF) → 800 step/รอบ |
+| กระแส TB6600 | 1.2 A (S4=ON, S5=OFF, S6=ON) |
+| steps/mm | 200 |
+| counts/mm | 600 (encoder 600 PPR, x4) |
+| HOME_OFFSET_MM | 1.7 |
+| Soft limit | −80 ถึง +80 mm |
+| ความเร็วสูงสุด | 30 mm/s |
+| เกณฑ์แจ้งเตือนสเต็ปหาย | 0.5 mm |
 
-- L (lead, mm/รอบ): `4` — ดู `docs/05_calibration.md`
-- Microstep (TB6600): `4` (DIP switch S1=OFF, S2=ON, S3=OFF — ยืนยันจากภาพถ่ายจริง 06/12/2026)
-- Peak current (TB6600): `1.2 A` (S4=ON, S5=OFF, S6=ON)
-- steps/mm: `200`
-- counts/mm: `600`
+ค่าทั้งหมดอยู่ใน `firmware/lead_screw/config.h`
 
-## วิธี Build / Upload
+## Build และอัปโหลด
 
-โปรเจกต์นี้ตั้งเป็น [PlatformIO](https://platformio.org/) project (framework = Arduino)
+**Arduino IDE** — เลือกบอร์ด ESP32S2 Dev Module, เปิด `Tools → USB CDC On Boot: Enabled`, ติดตั้งไลบรารี FastAccelStepper และ ESP32Encoder ผ่าน Library Manager แล้วเปิด `firmware/lead_screw/lead_screw.ino` (Master: `firmware/master/master.ino` บอร์ด ESP32 Dev Module)
 
-```bash
-# ติดตั้ง PlatformIO (ถ้ายังไม่มี) ผ่าน VS Code extension หรือ pip
-pip install platformio
-
-# build
-pio run
-
-# upload (ต่อ USB กับ Cucumber RS ก่อน และปิดการจ่ายไฟจาก power module เข้าขา 5V ถ้ายังไม่แน่ใจเรื่องไดโอดกันไฟย้อน)
-pio run -t upload
-
-# เปิด serial monitor
+**PlatformIO**
+```
+pio run -e slave -t upload      # Cucumber RS
+pio run -e master -t upload     # Master
 pio device monitor -b 115200
 ```
 
-ถ้าใช้ Arduino IDE แทน: เลือกบอร์ด ESP32S2 ที่ตรงกับ Cucumber RS, คัดลอกไฟล์ใน `src/` และ `include/`
-มารวมกันเป็น sketch เดียว (หรือปรับ `#include` path ให้เข้ากับโครงสร้าง Arduino sketch)
+## คำสั่ง
 
-## ชุดคำสั่ง Serial (R6)
-
-ส่งทาง Serial Monitor ที่ baud 115200, จบบรรทัดด้วย newline
+เปิด Serial 115200 baud, line ending = Newline พิมพ์ `help` เพื่อดูรายการ
 
 | คำสั่ง | ความหมาย |
 |---|---|
-| `home` | เริ่ม homing (ต้องปล่อยปุ่ม STOP ก่อน และต้องทำสำเร็จก่อนถึงจะ `move` ได้) |
-| `move <mm>` | สั่งไปตำแหน่งสัมบูรณ์ `<mm>` จากจุด home เช่น `move 50.0` (ต้อง `home` สำเร็จก่อน) |
-| `speed <mm/s>` | ตั้งความเร็วที่ใช้ในคำสั่ง `move` ครั้งถัดไป เช่น `speed 10.0` |
-| `stop` | หยุดฉุกเฉิน (ซอฟต์แวร์) แล้วเข้าสถานะ FAULT ต้อง `home` ใหม่ก่อนทำงานต่อ |
-| `status` | รายงานสถานะปัจจุบัน (state, ตำแหน่งที่สั่ง, ตำแหน่งจริงจาก encoder, กำลังเคลื่อนที่อยู่หรือไม่) |
-| `sensors` | (debug) ดูค่าดิบเซนเซอร์ทั้ง 3 ตัว + สถานะปุ่ม STOP |
-| `help` | แสดงรายการคำสั่งทั้งหมด |
+| `home` / `H` | homing ไป PX2 (ต้องทำก่อนเคลื่อนที่ และหลัง STOP/FAULT ทุกครั้ง) |
+| `move <mm>` / `G <mm>` | ไปยังตำแหน่ง (mm) |
+| `M <mm>` | เลื่อนจากตำแหน่งปัจจุบัน |
+| `P <steps>` | เลื่อนตาม step ดิบ |
+| `speed <mm/s>` / `V` | ตั้งความเร็ว |
+| `accel <mm/s²>` / `A` | ตั้งความเร่ง |
+| `stop` / `X` | หยุดตามทางลาด |
+| `status` / `S` | แสดงสถานะ |
+| `sensors` | ค่า PX1/PX2/PX3 และปุ่ม STOP |
+| `Z` | ตั้งตำแหน่งปัจจุบันเป็น 0 |
+| `L` | เปิด/ปิด log ทุก 0.5 cm |
+| `O` | คาลิเบรตจุด 0 (หลัง H) |
+| `W` / `R` / `C` | บันทึก / ดู / ลบ ค่าใน flash |
+| `T` | ทดสอบ ±1 รอบมอเตอร์ |
+| `N` | Enable / Disable มอเตอร์ |
 
-**ข้อจำกัดสำคัญ:** `home`/`move` เป็น blocking call (รอจนเคลื่อนที่เสร็จทั้งก้อนก่อนตอบกลับ Serial)
-ตามจังหวะของเฟิร์มแวร์ต้นฉบับที่ทดสอบฮาร์ดแวร์จริงแล้ว ดังนั้นคำสั่ง `stop` ที่พิมพ์ทาง Serial
-จะมีผล **ก่อน** หรือ **หลัง** การเคลื่อนที่เท่านั้น แทรกกลางคันไม่ได้ — ตัวที่หยุดกลางคันได้จริงคือ
-ปุ่มฮาร์ดแวร์ (E-stop, GPIO9) ผ่าน interrupt เท่านั้น
+## State machine
 
-## โครงสร้าง state machine (สรุป)
+IDLE → HOMING → READY ⇄ MOVING และ FAULT เมื่อกด STOP, ชน limit, |encoder − คำสั่ง| > 0.5 mm หรือ homing ล้มเหลว ออกจาก FAULT ได้ด้วย `home` เท่านั้น รายละเอียดใน `docs/01_design_review.md`
 
-`IDLE → HOMING → READY → MOVING → (กลับ READY หรือเข้า FAULT)`
-`FAULT` ต้อง home ใหม่ก่อนจึงจะกลับไปทำงานต่อได้ (ตาม R7)
-รายละเอียดเต็ม + แผนภาพ: ดู `docs/01_design_review.md` ข้อ 7
+## ESP-NOW (X3) และกราฟเรียลไทม์ (X5)
 
-## ไลบรารีและโค้ดจากแหล่งภายนอก
-
-ระบุทุกไลบรารีที่ใช้จริงที่นี่ พร้อมแหล่งที่มา (ข้อกำหนดบังคับของวิชา — ต้องอธิบายได้ว่าทำงานอย่างไร)
-
-| ไลบรารี/โค้ด | เวอร์ชัน | แหล่งที่มา | ใช้ทำอะไร |
-|---|---|---|---|
-| Arduino core (ESP32) | มากับ platform `espressif32` ใน `platformio.ini` | Arduino-ESP32 (ในตัว PlatformIO) | `digitalRead`/`digitalWrite`/`pinMode`, `attachInterrupt` (ขับ PUL/DIR, อ่านเซนเซอร์, interrupt ของ encoder A/B และปุ่ม STOP) |
-| `<math.h>` (C standard library) | มากับ toolchain | มาตรฐานภาษา C | `sqrtf`/`fabsf`/`labs` ใช้คำนวณทางลาดความเร็ว (trapezoidal ramp) ใน `motion.cpp` และเทียบตำแหน่งใน `state_machine.cpp` |
-
-หมายเหตุ: โค้ดชุดนี้ไม่ได้ใช้ไลบรารีภายนอกเพิ่มเติมนอกจาก Arduino core/C standard library
-(ของเดิมใน `arduino_code/Leadscrew_Final.ino` มีใช้ `<Preferences.h>` สำหรับบันทึกตำแหน่งลง
-flash ข้ามรอบเปิด-ปิดเครื่อง แต่ฟีเจอร์นี้ยังไม่ได้พอร์ตเข้าโมดูล — ไม่ใช่ข้อกำหนดบังคับใน R1-R7)
-
-## แนวทาง Commit / Git
-
-- ทุกคนต้องมี commit ในส่วนที่ตนรับผิดชอบ (ข้อกำหนดการให้คะแนน "คุณภาพโค้ดและ repository")
-- ใช้ branch แยกตามโมดูล/บทบาท แล้ว merge เข้า `main` ผ่าน pull request ให้เพื่อนในทีม review
-- Tag เวอร์ชันที่ใช้สาธิตจริง: `git tag m2-demo` ก่อน Prototype Demo และ `git tag m3-final` ก่อน Final Presentation
-- ก่อนส่งงาน: `git archive` หรือ zip ทั้ง repo (รวมโฟลเดอร์ `.git`) ตามหัวข้อ 9.1 ของเอกสารโครงงาน
-
-```bash
-git log --oneline --graph --all   # ตรวจดูว่า commit ของทุกคนขึ้นครบ
+Master ส่งคำสั่งข้อความไปยัง Slave ผ่าน MAC address, Slave ส่ง ACK และ telemetry ทุก 10 ms, Slave หยุดเองเมื่อขาดสัญญาณเกิน 1000 ms
 ```
+python tools/term.py /dev/ttyUSB0      # พอร์ตของ Master, log ไปที่ data/logs/
+```
+รายละเอียดใน `docs/06_espnow.md`
 
-## Checklist ความปลอดภัยก่อนจ่ายไฟ 12V (สรุปจากหัวข้อ 6)
+## ผลการทดสอบ
 
-- [ ] ผู้สอนตรวจผังต่อสายและการต่อจริงใน Design Review แล้ว
-- [ ] วัดแรงดันขาเอาต์พุตของ power module ด้วยมัลติมิเตอร์ก่อนต่อเข้าบอร์ดทุกครั้ง
-- [ ] ไม่ต่อขา 12V ของ power module เข้า Cucumber RS โดยตรง
-- [ ] ตั้งกระแสบน TB6600 ไม่เกินพิกัดของมอเตอร์ (1.2 A)
-- [ ] มีคนพร้อมกดปุ่มหยุดฉุกเฉินก่อนทดสอบทุกครั้ง โดยเฉพาะโปรแกรมใหม่ที่ยังไม่เคยรัน
-- [ ] ยึดแกนกับโต๊ะมั่นคง ตรวจสกรูคัปปลิ้งทั้งสองฝั่ง
+สรุป T1–T7, X3, X5 อยู่ใน `docs/02_test_plan.md` ข้อมูลดิบอยู่ใน `data/`
+
+## ไลบรารีและแหล่งที่มา
+
+| ไลบรารี | ผู้พัฒนา | ใช้ทำอะไร |
+|---|---|---|
+| [FastAccelStepper](https://github.com/gin66/FastAccelStepper) | gin66 | สร้างพัลส์ stepper พร้อม ramp |
+| [ESP32Encoder](https://github.com/madhephaestus/ESP32Encoder) | Kevin Harrington (madhephaestus) | นับ encoder ด้วย PCNT |
+| Preferences, WiFi, esp_now | Arduino-ESP32 core (Espressif) | เก็บค่าใน NVS, ESP-NOW |
+| pyserial, matplotlib | PyPI | `tools/term.py` |
+
+## เอกสาร
+
+| ไฟล์ | เนื้อหา |
+|---|---|
+| `docs/01_design_review.md` | คำตอบคำถามออกแบบ 8 ข้อ |
+| `docs/02_test_plan.md` | T1–T7 และส่วนขยาย |
+| `docs/03_roles.md` | บทบาทและลำดับงาน |
+| `docs/04_risk_register.md` | ความเสี่ยง |
+| `docs/05_calibration.md` | การสอบเทียบ |
+| `docs/06_espnow.md` | ESP-NOW |
+| `docs/07_theory_comparison.md` | เทียบผลวัดกับทฤษฎี |
