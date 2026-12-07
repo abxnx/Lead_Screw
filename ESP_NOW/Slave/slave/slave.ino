@@ -70,7 +70,7 @@ const float MAX_ACCEL_MM = 500.0;
 const float HOME_FAST_MM   = 30.0;   // ความเร็วตอนค้นหา PX2
 const float HOME_SLOW_MM   = 0.5;   // ความเร็วตอนเข้าหา PX2 รอบสุดท้าย (ช้า = แม่น)
 const float HOME_BACKOFF_MM = 1.0;  // ถอยออกจาก PX2 ก่อนเข้าหาช้า
-const float HOME_OFFSET_MM = 1.9;
+const float HOME_OFFSET_MM = 1.7;
 const bool  HOME_FROM_PX1_SIDE = true;   // true = เข้าหา PX2 จากฝั่ง PX1 ทุกครั้ง
 
 
