@@ -14,7 +14,6 @@
   ---------------- คำสั่ง ----------------
     G 25      ไปที่ตำแหน่ง 25 mm (นับจากจุด 0)
     M -5      เลื่อนจากตำแหน่งปัจจุบัน -5 mm
-    2.5       (ตัวเลขล้วน) ไปที่ตำแหน่ง 2.5 cm จากจุด home  — ต้อง H หรือ Z ก่อน
     P 200     เลื่อนตามจำนวน step ดิบ เช่น P200 หรือ P-200
     V 10      ตั้งความเร็ว 10 mm/s   (V เปล่า = แสดงค่า)  บันทึกลง flash
     A 50      ตั้งความเร่ง 50 mm/s²  (A เปล่า = แสดงค่า)  บันทึกลง flash
@@ -28,7 +27,8 @@
     R         แสดงค่าที่บันทึกไว้ใน flash
     C         ลบค่าที่บันทึกไว้ใน flash
     T         ทดสอบ: หมุน +1 รอบมอเตอร์ แล้ว −1 รอบ เทียบ count ที่ได้กับที่ควรได้
-    E         ตรวจสาย encoder: ครั้งแรก = เริ่มนับขอบ A/B, ครั้งต่อไป = แสดงผลแล้วเริ่มนับใหม่
+    N         สลับ Enable / Disable มอเตอร์ (ENA ขา 14)  Disable = มอเตอร์ปล่อยฟรี หมุนด้วยมือได้
+              ระหว่าง Disable จะไม่รับคำสั่งเคลื่อนที่ (G, M, cm, P, H, T)
 
   Position log (L เปิด): ระหว่างเคลื่อนที่ พิมพ์ 1 บรรทัดทุกครั้งที่ผ่านจุด 0.5 cm จาก home
   + บรรทัด [เริ่ม] และ [จุดสุดท้าย]:
@@ -36,9 +36,18 @@
   หมุนแกนด้วยมือ (ไม่ได้สั่ง stepper) จะพิมพ์บรรทัดแบบเดียวกันทุก 100 ms เมื่อค่าเปลี่ยน
 
   ปุ่ม STOP (GPIO 9 → ปุ่ม → GND): หยุดทุกการเคลื่อนที่ / homing / test ทันที
-  ระหว่างที่ยังกดค้าง จะไม่รับคำสั่งใหม่ ปล่อยปุ่มก่อนแล้วค่อยส่งคำสั่ง
+  และ Disable มอเตอร์ (ENA) → ตัดไฟเข้า stepper ทันทีตั้งแต่ใน interrupt
+  ระหว่างที่ยังกดค้าง จะไม่รับคำสั่งใหม่ ปล่อยปุ่มก่อน แล้วสั่ง N เพื่อ Enable มอเตอร์กลับ
   Homing ที่ถูก STOP ขัด → สถานะเป็น "ยังไม่ homed" ต้อง H ใหม่
   (ถ้ายังไม่ได้ต่อปุ่ม ให้ตั้ง USE_STOP_BTN = false)
+
+  ตำแหน่งยึดตาม encoder เป็นหลัก:
+    - encoder นับตลอดเวลาที่บอร์ดมีไฟ แม้มอเตอร์ Disable หรือถูกหมุนด้วยมือ
+    - ทุกครั้งที่มอเตอร์หยุดนิ่ง ตำแหน่ง stepper จะถูกตั้งให้ตรงกับ encoder (ซิงค์)
+      → Disable, หมุนด้วยมือ, Enable ใหม่ แล้วสั่ง G/M/P ได้แม่นเหมือนเดิม ไม่ต้อง H ใหม่
+    - หลังเคลื่อนที่เสร็จ ถ้า encoder ยังห่างเป้าเกิน POS_TOL_STEPS จะขยับชดเชยช้า ๆ ให้ถึงเป้า
+      (แก้กรณี step หลุดด้วย)  ต่างเกิน CORR_MAX_MM จะไม่แก้เอง แค่เตือน
+    - ถ้าปิดไฟเลี้ยงบอร์ด encoder นับไม่ได้ → หมุนแกนตอนปิดเครื่องแล้วต้อง H ใหม่
 
   การเก็บค่าลง flash (Preferences):
     - บันทึกอัตโนมัติหลังหมุนเสร็จ, หลัง Homing, หลัง Z และเมื่อหมุนด้วยมือแล้วนิ่ง 1 วินาที
@@ -50,6 +59,7 @@
 #include <FastAccelStepper.h>
 #include <ESP32Encoder.h>
 #include <Preferences.h>
+#include "soc/gpio_reg.h"    // เขียนขา ENA ตรงจาก register ใน interrupt ของปุ่ม STOP
 
 
 // ================================================================
@@ -59,6 +69,7 @@
 // ----- ขา -----
 const int PIN_PUL = 10;
 const int PIN_DIR = 11;
+const int PIN_ENA = 14;      // TB6600 ENA+
 const int PIN_PX1 = 37;      // limit ฝั่งลบ
 const int PIN_PX2 = 38;      // จุด home (อยู่ระหว่าง PX1 กับ PX3)
 const int PIN_PX3 = 39;      // limit ฝั่งบวก
@@ -71,6 +82,12 @@ const bool USE_STOP_BTN   = true;   // false = ไม่ใช้ปุ่ม ST
 //   true  = NC (ปกติปิด): ปกติขาเป็น LOW, กดแล้ววงจรเปิด → HIGH → STOP (สายขาดก็หยุด = ปลอดภัยกว่า)
 //   false = NO (ปกติเปิด): ปกติขาเป็น HIGH, กดแล้ววงจรปิด → LOW → STOP
 const bool STOP_SWITCH_NC = true;
+
+// ----- Enable (TB6600) -----
+//   true  = ขา ENA เป็น LOW → มอเตอร์ทำงาน  (ต่อ ENA- ลง GND, ENA+ เข้าขา 14: ENA+ HIGH = ปล่อยมอเตอร์)
+//   false = ขา ENA เป็น HIGH → มอเตอร์ทำงาน (ต่อแบบ common-anode: ENA+ ไป 3.3V/5V, ENA- เข้าขา 14)
+const bool ENA_ACTIVE_LOW = true;
+const bool ENABLE_ON_BOOT = true;  // true = enable มอเตอร์ทันทีตอนเปิดเครื่อง
 
 // ----- Sensor -----
 const int SENSOR_ON = HIGH;  // ระดับสัญญาณตอน sensor เจอวัตถุ (NPN ส่วนใหญ่เป็น LOW)
@@ -97,14 +114,26 @@ const float MAX_ACCEL_MM = 500.0;
 
 // ----- Homing -----
 const float HOME_FAST_MM   = 30.0;   // ความเร็วตอนค้นหา PX2
+const float HOME_MID_MM    = 5.0;    // ความเร็วตอนถอยออกจาก PX2 (ก่อนเข้าหาช้า)
 const float HOME_SLOW_MM   = 0.5;   // ความเร็วตอนเข้าหา PX2 รอบสุดท้าย (ช้า = แม่น)
+const float HOME_ACCEL_MM  = 200.0; // ความเร่ง/ลดความเร็วตอน homing (mm/s²)
+//   ช่วงเร็ว: เจอ PX2 แล้ว "ค่อย ๆ ลดความเร็ว" แทนการหยุดกระชาก → วิ่งเลยไปอีก ≈ v²/(2a)
+//   = 30²/(2×200) ≈ 2.3 mm  (มากขึ้น = นุ่มขึ้นแต่เลยไกลขึ้น, ต้องมีที่ว่างก่อนถึง limit)
+//   ช่วงช้า (เข้าหา PX2 รอบสุดท้าย) ยังหยุดทันที เพื่อให้จุด 0 แม่นเหมือนเดิม
 const float HOME_BACKOFF_MM = 1.0;  // ถอยออกจาก PX2 ก่อนเข้าหาช้า
-const float HOME_OFFSET_MM = 1.9;   // ใช้คำสั่ง O ช่วยหาค่าใหม่
+const float HOME_OFFSET_MM = 1.7;   // ใช้คำสั่ง O ช่วยหาค่าใหม่
 const bool  HOME_FROM_PX1_SIDE = true;   // true = เข้าหา PX2 จากฝั่ง PX1 ทุกครั้ง
 
 
 // ----- Limit -----
 const float LIMIT_BACKOFF_MM = 1.0;  // ชน limit แล้วถอยออกเท่านี้
+
+// ----- ยึดตำแหน่งตาม encoder -----
+const bool  CLOSED_LOOP    = true;  // true = ชดเชยตำแหน่งตาม encoder หลังเคลื่อนที่เสร็จ
+const long  POS_TOL_STEPS  = 1;     // ยอมให้คลาดจากเป้าได้ ±1 step (= 0.005 mm)
+const int   CORR_MAX_TRIES = 3;     // ชดเชยได้สูงสุดกี่รอบต่อการเคลื่อนที่
+const float CORR_MAX_MM    = 2.0;   // ต่างเกินนี้ไม่ชดเชยเอง (กันกรณีตั้ง ENC_SIGN / สเกลผิด)
+const float CORR_SPEED_MM  = 2.0;   // ความเร็วตอนชดเชย (mm/s)
 
 // ----- Position log -----
 const float REPORT_EVERY_CM = 0.5;   // พิมพ์ log ทุกกี่ cm จาก home (เช่น 0.1, 1.0)
@@ -126,8 +155,8 @@ FastAccelStepper *stepper = nullptr;
 ESP32Encoder encoder;
 Preferences prefs;
 
+bool motorEnabled = false;         // สถานะขา ENA
 bool homed  = false;
-bool zeroed = false;               // ตั้ง 0 ด้วย Z แล้ว (ใช้กับคำสั่งตัวเลข cm)
 bool movingPositive = true;        // ทิศที่กำลังวิ่ง (ใช้เช็ค limit ฝั่งที่ถูก)
 bool wasRunning = false;           // ใช้จับจังหวะ "เพิ่งหมุนเสร็จ"
 
@@ -155,11 +184,6 @@ unsigned long lastChangeMs = 0;
 volatile bool stopRequested = false;
 bool stopReported = false;
 
-// ตรวจสาย encoder (คำสั่ง E)
-volatile unsigned long edgesA = 0;
-volatile unsigned long edgesB = 0;
-bool edgeCountOn = false;
-
 // ผลลัพธ์ของ runUntil() — ต้องประกาศไว้ก่อนฟังก์ชันแรก (กัน error ของ Arduino IDE)
 enum RunResult { FOUND, HIT_LIMIT, TIMEOUT, STOPPED };
 
@@ -176,10 +200,6 @@ float stepsToMM(long steps) {
   return steps / STEPS_PER_MM;
 }
 
-long cmToSteps(float cm) {
-  return lround(cm * 10.0 * STEPS_PER_MM);
-}
-
 float positionMM() {
   return stepsToMM(stepper->getCurrentPosition());
 }
@@ -190,6 +210,16 @@ long encCount() {                  // count ของ encoder (คูณ ENC_SIG
 
 float encoderMM() {
   return encCount() / ENC_COUNTS_PER_MM;
+}
+
+long encSteps() {                  // ตำแหน่งจาก encoder แปลงเป็นหน่วย step
+  return lround(encCount() * STEPS_PER_MM / ENC_COUNTS_PER_MM);
+}
+
+// ตั้งตำแหน่ง stepper ให้ตรงกับ encoder (ทำได้เฉพาะตอนมอเตอร์หยุด)
+void syncIfIdle() {
+  if (stepper->isRunning()) return;
+  stepper->setCurrentPosition(encSteps());
 }
 
 long stepsToCount(long steps) {    // count ที่ควรได้จากจำนวน step (800 steps/rev → 3 count/step)
@@ -218,6 +248,10 @@ bool limitAhead(bool positive) {
 
 void IRAM_ATTR onStopButton() {
   stopRequested = true;            // บอกทุก loop ให้หยุด (สั่ง forceStop นอก interrupt)
+  // ตัดไฟเข้า stepper ทันที: ตั้งขา ENA เป็นระดับ "Disable"
+  // (เขียน register ตรง ๆ เพื่อให้ปลอดภัยแม้ interrupt เกิดตอนกำลังเขียน flash)
+  if (ENA_ACTIVE_LOW) REG_WRITE(GPIO_OUT_W1TS_REG, 1UL << PIN_ENA);   // HIGH = Disable
+  else                REG_WRITE(GPIO_OUT_W1TC_REG, 1UL << PIN_ENA);   // LOW  = Disable
 }
 
 bool stopPressedNow() {
@@ -228,17 +262,21 @@ bool stopPressedNow() {
 void reportStop(const char* where) {
   if (stopReported) return;
   stopReported = true;
-  Serial.printf("[STOP] กดปุ่ม STOP → หยุด %s ที่ pos_step %ld\n",
+  Serial.printf("[STOP] กดปุ่ม STOP → หยุด %s ที่ pos_step %ld | มอเตอร์ Disable (ไม่มีไฟเข้า stepper)\n",
                 where, (long)stepper->getCurrentPosition());
+  Serial.println("       ปล่อยปุ่ม แล้วสั่ง N เพื่อ Enable มอเตอร์  (encoder ยังนับตำแหน่งอยู่ ไม่ต้อง H ใหม่)");
 }
 
-// ถ้า STOP ถูกกด → หยุดมอเตอร์ทันที  คืนค่า true ถ้า STOP ทำงานอยู่
+void setMotorEnabled(bool on);     // ประกาศล่วงหน้า (ตัวฟังก์ชันอยู่ในหัวข้อ 7)
+
+// ถ้า STOP ถูกกด → หยุดมอเตอร์ทันที + Disable  คืนค่า true ถ้า STOP ทำงานอยู่
 bool serviceStop() {
   if (!stopRequested) return false;
   if (stepper->isRunning()) {
     stepper->forceStop();
     while (stepper->isRunning()) delay(1);
   }
+  if (motorEnabled) setMotorEnabled(false);   // ให้ library รู้ว่า Disable แล้ว (ขา ENA ถูกตัดใน interrupt แล้ว)
   return true;
 }
 
@@ -304,8 +342,8 @@ void loadState() {
   savedPos   = prefs.getLong("pos", 0);
   savedHomed = prefs.getBool("homed", false);
 
-  stepper->setCurrentPosition(savedPos);
   encoder.setCount(savedEnc);
+  syncIfIdle();                    // ตำแหน่ง stepper ยึดตาม encoder
   homed     = savedHomed;
   lastCount = encCount();
 
@@ -346,6 +384,20 @@ void applySpeed(float mmPerSec, float mmPerSec2) {
   stepper->applySpeedAcceleration();     // มีผลทันทีแม้กำลังหมุนอยู่
 }
 
+// ----- Enable / Disable มอเตอร์ (ขา ENA) -----
+void setMotorEnabled(bool on) {
+  if (on) stepper->enableOutputs();
+  else    stepper->disableOutputs();
+  motorEnabled = on;
+}
+
+// ใช้ก่อนทุกคำสั่งเคลื่อนที่: ถ้า disable อยู่ จะส่ง pulse ไปแต่มอเตอร์ไม่หมุน → ตำแหน่งเพี้ยน
+bool requireEnabled() {
+  if (motorEnabled) return true;
+  Serial.println("มอเตอร์ถูก Disable อยู่ (สั่ง N หรือหลังกด STOP) → สั่ง N เพื่อ Enable ก่อน");
+  return false;
+}
+
 // เริ่ม log ของการเคลื่อนที่ครั้งใหม่
 void logBegin() {
   logStarted = logEnabled;
@@ -357,8 +409,10 @@ void logBegin() {
   printReport(pos, encCount());
 }
 
-// ไปตำแหน่ง absolute (steps) — ใช้ร่วมกันโดย G, M, P และตัวเลข cm
+// ไปตำแหน่ง absolute (steps) — ใช้ร่วมกันโดย G, M, P
 bool startMoveTo(long target) {
+  if (!requireEnabled()) return false;
+  syncIfIdle();                    // เริ่มจากตำแหน่งจริงตาม encoder
   long now = stepper->getCurrentPosition();
   if (target == now) { Serial.println("อยู่ที่ตำแหน่งนั้นแล้ว"); return false; }
 
@@ -383,20 +437,8 @@ void goToMM(float targetMM) {
 
 // เลื่อนแบบ relative (mm)
 void moveByMM(float deltaMM) {
+  syncIfIdle();
   goToMM(positionMM() + deltaMM);
-}
-
-// ไปตำแหน่ง absolute (cm จาก home)
-void gotoCm(float cm) {
-  if (!homed && !zeroed) {
-    Serial.println("ยังไม่ได้ homing → ไม่รู้ว่าจุด 0 อยู่ไหน  สั่ง H ก่อน (หรือ Z เพื่อใช้ตรงนี้เป็น 0)");
-    return;
-  }
-  long target = cmToSteps(cm);
-  Serial.printf("ไปที่ %.4f cm จาก home → target pos_step %ld (ตอนนี้ %ld, เลื่อน %ld steps)\n",
-                cm, target, (long)stepper->getCurrentPosition(),
-                target - (long)stepper->getCurrentPosition());
-  startMoveTo(target);
 }
 
 // รอจนมอเตอร์หยุดสนิท (เช็คปุ่ม STOP ระหว่างรอ)  คืนค่า false ถ้าถูก STOP
@@ -449,12 +491,15 @@ bool waitMove() {
 
 // วิ่งไปทิศ positive ที่ความเร็ว mmPerSec จนกว่า sensorPin จะเป็น wantOn
 // หยุดถ้าชน limit ฝั่งที่วิ่งไป หรือกด STOP  (ฟังก์ชันนี้ block จนหยุด)
-RunResult runUntil(bool positive, int sensorPin, bool wantOn, float mmPerSec) {
+//   smoothStop = true  → เจอ sensor แล้วลดความเร็วตามทางลาด (นุ่ม แต่เลยจุดไปนิดหน่อย)
+//   smoothStop = false → เจอ sensor แล้วหยุดทันที (ใช้ตอนช้า เพื่อความแม่น)
+//   ชน limit หรือกด STOP → หยุดทันทีเสมอ (ความปลอดภัยมาก่อน)
+RunResult runUntil(bool positive, int sensorPin, bool wantOn, float mmPerSec, bool smoothStop) {
   if (stopRequested)             return STOPPED;
   if (isOn(sensorPin) == wantOn) return FOUND;
   if (limitAhead(positive))      return HIT_LIMIT;
 
-  applySpeed(mmPerSec, accelMM);
+  applySpeed(mmPerSec, HOME_ACCEL_MM);
   movingPositive = positive;
   if (positive) stepper->runForward();
   else          stepper->runBackward();
@@ -469,30 +514,39 @@ RunResult runUntil(bool positive, int sensorPin, bool wantOn, float mmPerSec) {
     delay(1);
   }
 
-  stepper->forceStop();
+  if (result == FOUND && smoothStop) {
+    stepper->stopMove();                     // ลดความเร็วตามทางลาด ไม่กระชาก
+    while (stepper->isRunning()) {
+      if (stopRequested || limitAhead(positive)) { stepper->forceStop(); break; }
+      delay(1);
+    }
+  } else {
+    stepper->forceStop();
+  }
   while (stepper->isRunning()) delay(1);
+  if (stopRequested) return STOPPED;
   return result;
 }
 
 bool homePX2() {
+  if (!requireEnabled()) return false;
   Serial.println("Homing ไป PX2...");
   homed  = false;
-  zeroed = false;
   haveTarget = false;
   const bool toward = HOME_FROM_PX1_SIDE;   // ทิศสุดท้ายที่เข้าหา PX2 (true = ทางบวก)
   const bool away   = !toward;
   RunResult r;
 
-  // ขั้น 1: พาไปอยู่ฝั่ง "ก่อนถึง" PX2
+  // ขั้น 1: พาไปอยู่ฝั่ง "ก่อนถึง" PX2   (เร็ว + ลดความเร็วนุ่ม ๆ)
   if (isOn(PIN_PX2)) {
-    r = runUntil(away, PIN_PX2, false, HOME_FAST_MM);          // อยู่บน PX2 → ถอยจนดับ
+    r = runUntil(away, PIN_PX2, false, HOME_FAST_MM, true);    // อยู่บน PX2 → ถอยจนดับ
     if (r == STOPPED) { reportStop("homing"); return false; }
     if (r != FOUND) { Serial.println("ERROR: ถอยออกจาก PX2 ไม่ได้"); return false; }
   } else {
-    r = runUntil(away, PIN_PX2, true, HOME_FAST_MM);           // ไม่รู้อยู่ฝั่งไหน → วิ่งไปทางถอยก่อน
+    r = runUntil(away, PIN_PX2, true, HOME_FAST_MM, true);     // ไม่รู้อยู่ฝั่งไหน → วิ่งไปทางถอยก่อน
     if (r == STOPPED) { reportStop("homing"); return false; }
     if (r == FOUND) {
-      r = runUntil(away, PIN_PX2, false, HOME_FAST_MM);        // เจอ PX2 = เดิมอยู่อีกฝั่ง → วิ่งผ่านไป
+      r = runUntil(away, PIN_PX2, false, HOME_FAST_MM, true);  // เจอ PX2 = เดิมอยู่อีกฝั่ง → วิ่งผ่านไป
       if (r == STOPPED) { reportStop("homing"); return false; }
       if (r != FOUND) { Serial.println("ERROR: ผ่าน PX2 ไม่ได้"); return false; }
     } else if (r == TIMEOUT) {
@@ -501,22 +555,26 @@ bool homePX2() {
     // r == HIT_LIMIT → ชน limit ฝั่งถอย = อยู่ถูกฝั่งแล้ว
   }
 
-  // ขั้น 2: วิ่งเข้าหา PX2 (เร็ว)
-  r = runUntil(toward, PIN_PX2, true, HOME_FAST_MM);
+  // ขั้น 2: วิ่งเข้าหา PX2 (เร็ว) — เจอแล้วค่อย ๆ ลดความเร็ว อาจเลย PX2 ไปนิดหน่อย
+  r = runUntil(toward, PIN_PX2, true, HOME_FAST_MM, true);
   if (r == STOPPED) { reportStop("homing"); return false; }
   if (r != FOUND) { Serial.println("ERROR: ไม่เจอ PX2 — เช็ค sensor หรือทิศมอเตอร์"); return false; }
 
-  // ขั้น 3: ถอยออกจน PX2 ดับ แล้วถอยเพิ่มอีกนิด
-  r = runUntil(away, PIN_PX2, false, HOME_SLOW_MM);
+  // ขั้น 3: ถอยกลับ (ความเร็วกลาง) ให้ผ่าน PX2 จนดับ แล้วถอยเพิ่มอีกนิด
+  //   ถ้าขั้น 2 ลดความเร็วจนเลย PX2 ไปแล้ว → ถอยกลับมาให้ PX2 ติดก่อน แล้วถอยต่อจนดับ
+  r = runUntil(away, PIN_PX2, true, HOME_MID_MM, true);
+  if (r == STOPPED) { reportStop("homing"); return false; }
+  if (r != FOUND) { Serial.println("ERROR: ถอยกลับหา PX2 ไม่เจอ"); return false; }
+  r = runUntil(away, PIN_PX2, false, HOME_MID_MM, true);
   if (r == STOPPED) { reportStop("homing"); return false; }
   if (r != FOUND) { Serial.println("ERROR: PX2 ไม่ดับตอนถอย"); return false; }
-  applySpeed(HOME_FAST_MM, accelMM);
+  applySpeed(HOME_MID_MM, HOME_ACCEL_MM);
   movingPositive = away;
   stepper->move(away ? mmToSteps(HOME_BACKOFF_MM) : -mmToSteps(HOME_BACKOFF_MM));
   if (!waitUntilStopped()) { reportStop("homing"); return false; }
 
   // ขั้น 4: เข้าหา PX2 ช้า ๆ → ได้จุด 0 ที่ตรงเดิมทุกครั้ง
-  r = runUntil(toward, PIN_PX2, true, HOME_SLOW_MM);
+  r = runUntil(toward, PIN_PX2, true, HOME_SLOW_MM, false);   // หยุดทันทีที่ PX2 ติด
   if (r == STOPPED) { reportStop("homing"); return false; }
   if (r != FOUND) { Serial.println("ERROR: หา PX2 ไม่เจอตอนเข้าช้า"); return false; }
 
@@ -528,7 +586,7 @@ bool homePX2() {
   encoder.setCount(lround(-HOME_OFFSET_MM * ENC_COUNTS_PER_MM) * ENC_SIGN);
 
   // ขั้น 6: เลื่อนไปจุด 0 จริง (ถ้า offset = 0 จะไม่ขยับ)
-  applySpeed(HOME_FAST_MM, accelMM);
+  applySpeed(HOME_FAST_MM, HOME_ACCEL_MM);
   movingPositive = (HOME_OFFSET_MM > 0);
   stepper->moveTo(0);
   if (!waitUntilStopped()) { reportStop("homing"); applySpeed(speedMM, accelMM); return false; }
@@ -547,6 +605,7 @@ bool homePX2() {
 // ================================================================
 
 void testMove(long steps) {
+  syncIfIdle();
   long c0 = encCount();
   movingPositive = steps > 0;
   if (limitAhead(movingPositive)) { Serial.println("  ไม่เลื่อน: limit ฝั่งนั้นทำงานอยู่"); return; }
@@ -560,6 +619,7 @@ void testMove(long steps) {
 }
 
 void testOneRev() {
+  if (!requireEnabled()) return;
   Serial.printf("[TEST] หมุน 1 รอบมอเตอร์ = %ld steps\n", MOTOR_STEPS_PER_REV);
   long c0 = encCount();
   testMove(MOTOR_STEPS_PER_REV);
@@ -570,36 +630,7 @@ void testOneRev() {
 
 
 // ================================================================
-//  11) ตรวจสาย encoder (คำสั่ง E)
-// ================================================================
-// ใช้ interrupt นับขอบของ A และ B แยกกัน (นอกเหนือจาก PCNT ที่นับตำแหน่งอยู่แล้ว)
-// หมุน 1 รอบ ควรได้ A ≈ 1200 และ B ≈ 1200 (600 PPR × ขึ้น+ลง)
-
-void IRAM_ATTR onEdgeA() { edgesA++; }
-void IRAM_ATTR onEdgeB() { edgesB++; }
-
-void encoderWiringCheck() {
-  if (!edgeCountOn) {
-    edgesA = 0; edgesB = 0;
-    attachInterrupt(digitalPinToInterrupt(PIN_ENC_A), onEdgeA, CHANGE);
-    attachInterrupt(digitalPinToInterrupt(PIN_ENC_B), onEdgeB, CHANGE);
-    edgeCountOn = true;
-    Serial.println("[ENC] เริ่มนับขอบ A/B แล้ว → หมุนแกน (ด้วยมือ หรือ P800) แล้วส่ง E อีกครั้ง");
-    return;
-  }
-  unsigned long a = edgesA, b = edgesB;
-  edgesA = 0; edgesB = 0;
-  Serial.printf("[ENC] edges A = %lu | edges B = %lu | ระดับตอนนี้ A=%d B=%d\n",
-                a, b, digitalRead(PIN_ENC_A), digitalRead(PIN_ENC_B));
-  if (a > 20 && b < a / 10)      Serial.printf("  → สาย B ไม่มีสัญญาณ: เช็คสาย/ขา %d/ไฟเลี้ยง encoder\n", PIN_ENC_B);
-  else if (b > 20 && a < b / 10) Serial.printf("  → สาย A ไม่มีสัญญาณ: เช็คสาย/ขา %d/ไฟเลี้ยง encoder\n", PIN_ENC_A);
-  else if (a == 0 && b == 0)     Serial.println("  → ไม่มีสัญญาณทั้ง 2 สาย: แกนไม่ได้หมุน หรือ encoder ไม่ได้ไฟเลี้ยง");
-  else                           Serial.println("  → ทั้ง 2 สายมีสัญญาณ (นับใหม่จาก 0 แล้ว)");
-}
-
-
-// ================================================================
-//  12) แสดงผล
+//  11) แสดงผล
 // ================================================================
 
 void printSensors() {
@@ -622,7 +653,8 @@ void printStatus() {
   long pos = stepper->getCurrentPosition();
   long cnt = encCount();
   Serial.println("----------- สถานะ -----------");
-  Serial.printf("  Homed:   %s%s\n", homed ? "yes" : "NO", (!homed && zeroed) ? " (ตั้ง 0 ด้วย Z)" : "");
+  Serial.printf("  Motor:   %s\n", motorEnabled ? "Enabled" : "DISABLED (ปล่อยฟรี)");
+  Serial.printf("  Homed:   %s\n", homed ? "yes" : "NO");
   printPosition();
   Serial.print("  ");
   printReport(pos, cnt);
@@ -640,7 +672,6 @@ void printHelp() {
   Serial.println("คำสั่ง:");
   Serial.println("  G <mm>     ไปที่ตำแหน่ง (mm)      เช่น G 25");
   Serial.println("  M <mm>     เลื่อนจากที่เดิม (mm)   เช่น M -5");
-  Serial.println("  <cm>       ไปที่ตำแหน่ง (cm) จาก home  เช่น 2.5 หรือ 0");
   Serial.println("  P <steps>  เลื่อนตาม step ดิบ      เช่น P200, P-200");
   Serial.println("  V <mm/s>   ตั้งความเร็ว   เช่น V 10  (V เปล่า = แสดง)");
   Serial.println("  A <mm/s²>  ตั้งความเร่ง   เช่น A 50  (A เปล่า = แสดง)");
@@ -652,30 +683,63 @@ void printHelp() {
   Serial.println("  O          คาลิเบรตจุด 0 (หลัง H)");
   Serial.println("  W / R / C  บันทึก / ดู / ลบ ค่าใน flash");
   Serial.println("  T          ทดสอบ ±1 รอบมอเตอร์");
-  Serial.println("  E          ตรวจสาย encoder");
+  Serial.println("  N          Enable / Disable มอเตอร์");
   Serial.println();
+}
+
+// ชดเชยตำแหน่งตาม encoder ให้ถึง moveTarget (block จนเสร็จ)
+void correctToTarget() {
+  for (int i = 0; i < CORR_MAX_TRIES; i++) {
+    long e   = encSteps();
+    long err = moveTarget - e;
+    if (labs(err) <= POS_TOL_STEPS) return;
+    if (labs(err) > mmToSteps(CORR_MAX_MM)) {
+      Serial.printf("  เตือน: encoder ห่างเป้า %+.3f mm มากเกินไป → ไม่ชดเชยเอง (เช็ค ENC_SIGN / สเกล / คัปปลิ้ง encoder)\n",
+                    stepsToMM(err));
+      return;
+    }
+    Serial.printf("  [ชดเชย] encoder ห่างเป้า %+ld steps (%+.4f mm) → ขยับแก้\n", err, stepsToMM(err));
+    stepper->setCurrentPosition(e);
+    movingPositive = (err > 0);
+    if (limitAhead(movingPositive)) return;
+    applySpeed(CORR_SPEED_MM, accelMM);
+    stepper->moveTo(moveTarget);
+    bool ok = waitMove();
+    applySpeed(speedMM, accelMM);
+    if (!ok) return;
+    waitEncoderSettle();
+  }
 }
 
 // สรุปผลตอนมอเตอร์เพิ่งหยุด (เรียกจาก loop)
 void finishMove() {
   waitEncoderSettle();
-  long pos = stepper->getCurrentPosition();
+  long pos = stepper->getCurrentPosition();      // step ที่สั่งไปจริง
   long cnt = encCount();
 
   if (logStarted) {
     Serial.print("[จุดสุดท้าย] ");
-    printReport(pos, cnt);
+    printReport(pos, cnt);                        // err ตรงนี้ = step ที่หลุด/คลาดก่อนชดเชย
     Serial.println("-------------------");
     logStarted = false;
   }
   Serial.println("เสร็จ");
 
+  bool reachedCmd = haveTarget && (pos == moveTarget);   // สั่งครบ ไม่โดน X / STOP / limit ขัด
+  if (CLOSED_LOOP && reachedCmd && motorEnabled && !stopRequested) {
+    correctToTarget();
+  }
+
+  syncIfIdle();                                   // ตำแหน่ง stepper = encoder
+  pos = stepper->getCurrentPosition();
+  cnt = encCount();
+
   if (haveTarget) {
     float tgtMM = stepsToMM(moveTarget);
     float encMM = cnt / ENC_COUNTS_PER_MM;
-    Serial.printf("  เป้า: %.3f mm | ถึงจริง (encoder): %.3f mm | step error: %ld | count error: %ld | error: %+.3f mm\n",
+    Serial.printf("  เป้า: %.3f mm | ถึงจริง (encoder): %.3f mm | step error: %ld | count error: %ld | error: %+.4f mm\n",
                   tgtMM, encMM, pos - moveTarget, cnt - stepsToCount(moveTarget), encMM - tgtMM);
-    if (pos != moveTarget) Serial.println("  → ไปไม่ถึงเป้า (X / STOP / limit)");
+    if (!reachedCmd) Serial.println("  → ไปไม่ถึงเป้า (X / STOP / limit)");
     haveTarget = false;
   }
   printPosition();
@@ -685,7 +749,7 @@ void finishMove() {
 
 
 // ================================================================
-//  13) รับคำสั่งจาก Serial
+//  12) รับคำสั่งจาก Serial
 // ================================================================
 
 void handleCommand(String line) {
@@ -700,14 +764,7 @@ void handleCommand(String line) {
   stopRequested = false;           // ล้าง STOP ที่ค้างไว้ สำหรับคำสั่งใหม่
   stopReported  = false;
 
-  // ----- ตัวเลขล้วน = ไปที่ตำแหน่ง cm จาก home: "2.5", "0", "-1.2", ".5" -----
-  char first = line.charAt(0);
-  if (isdigit(first) || first == '-' || first == '+' || first == '.') {
-    gotoCm(line.toFloat());
-    return;
-  }
-
-  char cmd = toupper(first);
+  char cmd = toupper(line.charAt(0));
   String argText = line.substring(1);
   argText.trim();
   float value = argText.toFloat();
@@ -731,6 +788,7 @@ void handleCommand(String line) {
       long steps = argText.toInt();
       if (steps == 0) { Serial.println("ใส่จำนวน step ด้วย เช่น P200 หรือ P-200"); break; }
       Serial.printf("เลื่อน %+ld steps (%+.3f mm)\n", steps, stepsToMM(steps));
+      syncIfIdle();
       startMoveTo(stepper->getCurrentPosition() + steps);
       break;
     }
@@ -776,7 +834,6 @@ void handleCommand(String line) {
       if (stepper->isRunning()) { Serial.println("หยุดมอเตอร์ก่อน (X)"); break; }
       stepper->setCurrentPosition(0);
       encoder.clearCount();
-      zeroed = true;
       lastCount = 0;
       Serial.println("ตั้งตำแหน่งนี้เป็น 0 mm");
       saveState(true);
@@ -795,6 +852,7 @@ void handleCommand(String line) {
       if (!homed) { Serial.println("สั่ง H ก่อน แล้วขยับไปจุด 0 จริงด้วย P/M แล้วค่อยส่ง O"); break; }
       if (stepper->isRunning()) { Serial.println("หยุดมอเตอร์ก่อน (X)"); break; }
       // homing ตั้งจุด PX2 ติด = -HOME_OFFSET_MM  → จุด 0 ใหม่อยู่ห่างจาก PX2 = offset + ตำแหน่งตอนนี้
+      syncIfIdle();
       float now = positionMM();
       float suggested = HOME_OFFSET_MM + now;
       Serial.printf("ตำแหน่งตอนนี้จากจุด 0: %ld steps (%.3f mm)\n",
@@ -823,8 +881,16 @@ void handleCommand(String line) {
       saveState(false);
       break;
 
-    case 'E':
-      encoderWiringCheck();
+    case 'N':
+      if (stepper->isRunning()) { Serial.println("หยุดมอเตอร์ก่อน (X)"); break; }
+      syncIfIdle();                // ตำแหน่ง stepper = encoder ก่อนเปลี่ยนสถานะ
+      setMotorEnabled(!motorEnabled);
+      if (motorEnabled) {
+        Serial.printf("มอเตอร์ Enable แล้ว — ตำแหน่งตาม encoder = %.3f mm\n", positionMM());
+      } else {
+        Serial.println("มอเตอร์ Disable แล้ว (ปล่อยฟรี หมุนด้วยมือได้)");
+        Serial.println("  encoder ยังนับตำแหน่งอยู่ → Enable ใหม่แล้วสั่งต่อได้เลย ไม่ต้อง H ใหม่");
+      }
       break;
 
     default:
@@ -835,7 +901,7 @@ void handleCommand(String line) {
 
 
 // ================================================================
-//  14) setup / loop
+//  13) setup / loop
 // ================================================================
 
 void setup() {
@@ -870,6 +936,9 @@ void setup() {
     while (true) delay(1000);
   }
   stepper->setDirectionPin(PIN_DIR);     // DIR = HIGH → ตำแหน่งเพิ่ม (ไปทาง PX3)
+  stepper->setEnablePin(PIN_ENA, ENA_ACTIVE_LOW);
+  stepper->setAutoEnable(false);         // คุม Enable เองด้วยคำสั่ง N (มอเตอร์มีแรงยึดตลอดตอนหยุด)
+  setMotorEnabled(ENABLE_ON_BOOT && !stopRequested);   // ปุ่ม STOP กดค้างตอนเปิดเครื่อง → ไม่ Enable
 
   reportStep = lround(REPORT_EVERY_CM * 10.0 * STEPS_PER_MM);   // 0.5 cm → 1000 steps
   if (reportStep < 1) reportStep = 1;
@@ -933,6 +1002,7 @@ void loop() {
     lastManual = millis();
     long current = encCount();
     if (current != lastCount) {
+      syncIfIdle();                // หมุนด้วยมือ → ตำแหน่ง stepper ตาม encoder
       printReport(stepper->getCurrentPosition(), current);
       lastCount    = current;
       lastChangeMs = millis();
