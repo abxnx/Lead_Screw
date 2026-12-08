@@ -42,8 +42,8 @@ Department of Electrical Engineering, Faculty of Engineering, Chulalongkorn Univ
 | PX1 (limit ซ้าย / ค่าลบ) | 37 | SN04-N ผ่าน DST-1R4P-N |
 | PX2 (home) | 38 | SN04-N ผ่าน DST-1R4P-N |
 | PX3 (limit ขวา / ค่าบวก) | 39 | SN04-N ผ่าน DST-1R4P-N |
-| Encoder A | 13 | ผ่าน PC817/EL817 + pull-up 4.7 kΩ |
-| Encoder B | 12 | ผ่าน PC817/EL817 + pull-up 4.7 kΩ |
+| Encoder A | 13 | ผ่าน DST-1R4P-N บอร์ด 2 |
+| Encoder B | 12 | ผ่าน DST-1R4P-N บอร์ด 2 |
 | STOP | 9 | สวิตช์ NC ลง GND, interrupt |
 
 ## ค่าคาลิเบรต
