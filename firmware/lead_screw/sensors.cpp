@@ -11,12 +11,17 @@ bool limitAhead(bool positive) {
   return positive ? isOn(PIN_PX3) : isOn(PIN_PX1);
 }
 
-void IRAM_ATTR onStopButton() {
+void IRAM_ATTR triggerEmergencyStop() {
   stopRequested = true;            // บอกทุก loop ให้หยุด (สั่ง forceStop นอก interrupt)
   // ตัดไฟเข้า stepper ทันที: ตั้งขา ENA เป็นระดับ "Disable"
   // (เขียน register ตรง ๆ เพื่อให้ปลอดภัยแม้ interrupt เกิดตอนกำลังเขียน flash)
   if (ENA_ACTIVE_LOW) REG_WRITE(GPIO_OUT_W1TS_REG, 1UL << PIN_ENA);   // HIGH = Disable
   else                REG_WRITE(GPIO_OUT_W1TC_REG, 1UL << PIN_ENA);   // LOW  = Disable
+}
+
+void IRAM_ATTR onStopButton() {
+  stopFromRadio = false;
+  triggerEmergencyStop();
 }
 
 bool stopPressedNow() {

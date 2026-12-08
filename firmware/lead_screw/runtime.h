@@ -37,4 +37,5 @@ extern unsigned long lastChangeMs;
 
 extern volatile bool stopRequested;   // ตั้งโดย interrupt ของปุ่ม STOP
 extern bool stopReported;
+extern volatile bool stopFromRadio;   // STOP ครั้งล่าสุดมาจาก Master (ESP-NOW) ไม่ใช่ปุ่ม
 extern bool stepLossAlert;            // true = เคยตรวจพบสเต็ปหายตั้งแต่ home ครั้งล่าสุด

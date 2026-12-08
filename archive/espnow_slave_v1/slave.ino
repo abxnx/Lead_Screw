@@ -163,6 +163,9 @@ void IRAM_ATTR onStopButton() {
   else                REG_WRITE(GPIO_OUT_W1TC_REG, 1UL << PIN_ENA);   // LOW  = Disable
 }
 
+// หยุดฉุกเฉินที่มาจาก Master ทาง ESP-NOW — ทำเหมือนกดปุ่ม
+void radioEstop() { onStopButton(); }
+
 bool stopPressedNow() {
   if (!USE_STOP_BTN) return false;
   return digitalRead(PIN_STOP) == (STOP_SWITCH_NC ? HIGH : LOW);

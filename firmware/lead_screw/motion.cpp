@@ -46,8 +46,8 @@ bool requireEnabled() {
 void reportStop(const char* where) {
   if (stopReported) return;
   stopReported = true;
-  Serial.printf("[STOP] กดปุ่ม STOP → หยุด %s ที่ pos_step %ld | มอเตอร์ Disable (ไม่มีไฟเข้า stepper)\n",
-                where, (long)stepper->getCurrentPosition());
+  Serial.printf("[STOP] %s → หยุด %s ที่ pos_step %ld | มอเตอร์ Disable (ไม่มีไฟเข้า stepper)\n",
+                stopFromRadio ? "E-STOP จาก Master" : "กดปุ่ม STOP", where, (long)stepper->getCurrentPosition());
   Serial.println("       ปล่อยปุ่ม แล้วสั่ง H เพื่อ home ใหม่ (H จะ Enable มอเตอร์ให้เอง)");
 }
 
@@ -59,7 +59,7 @@ bool serviceStop() {
     while (stepper->isRunning()) delay(1);
   }
   if (motorEnabled) setMotorEnabled(false);   // ให้ library รู้ว่า Disable แล้ว (ขา ENA ถูกตัดใน interrupt แล้ว)
-  enterFault("กดปุ่ม STOP");
+  enterFault(stopFromRadio ? "E-STOP จาก Master" : "กดปุ่ม STOP");
   return true;
 }
 

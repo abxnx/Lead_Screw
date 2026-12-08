@@ -31,4 +31,5 @@ unsigned long lastChangeMs = 0;
 
 volatile bool stopRequested = false;
 bool stopReported = false;
+volatile bool stopFromRadio = false;
 bool stepLossAlert = false;

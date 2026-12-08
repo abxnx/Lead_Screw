@@ -5,6 +5,7 @@
 
   master -> slave : MSG_CMD  ข้อความคำสั่งดิบ เช่น "G 25" → slave ส่งเข้า handleCommand() เดิมเลย
                     MSG_HB   heartbeat ทุก 200 ms (ให้ slave จับคู่ + รู้ว่า link ยังอยู่)
+                    MSG_ESTOP หยุดฉุกเฉิน: slave ตัด ENA ทันทีใน callback (ไม่รอ loop) แล้วตอบ MSG_ACK seq เดียวกัน
   slave  -> master: MSG_ACK  ตอบทุก CMD (seq เดียวกัน)
                     MSG_TELEM ทุก 10 ms
 
@@ -20,7 +21,7 @@
 #define ESPNOW_CHANNEL 1          // ทั้งสองตัวต้องตรงกัน
 #define CMD_TEXT_MAX   40         // รวม '\0'
 
-enum MsgType : uint8_t { MSG_CMD = 1, MSG_ACK = 2, MSG_TELEM = 3, MSG_HB = 4 };
+enum MsgType : uint8_t { MSG_CMD = 1, MSG_ACK = 2, MSG_TELEM = 3, MSG_HB = 4, MSG_ESTOP = 5 };
 enum AckStatus : uint8_t { ACK_OK = 0, ACK_DUP = 1 };
 
 // bit ใน TelemFrame.flags
@@ -71,6 +72,7 @@ inline bool frameValid(const uint8_t* d, int len, uint8_t& type) {
     case MSG_ACK:   return len == (int)sizeof(AckFrame);
     case MSG_TELEM: return len == (int)sizeof(TelemFrame);
     case MSG_HB:    return len == (int)sizeof(Hdr);
+    case MSG_ESTOP: return len == (int)sizeof(Hdr);
   }
   return false;
 }

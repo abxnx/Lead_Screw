@@ -25,6 +25,7 @@ void handleCommand(String line) {
   }
   stopRequested = false;           // ล้างธง STOP สำหรับคำสั่งใหม่ (สถานะ FAULT ยังอยู่จนกว่าจะ home)
   stopReported  = false;
+  stopFromRadio = false;
 
   // ----- ชื่อคำสั่งแบบเต็ม → แปลงเป็นคำสั่งตัวอักษรเดียว -----
   int w = 0;

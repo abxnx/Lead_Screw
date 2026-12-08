@@ -25,6 +25,7 @@ float positionMM();
 float encoderMM();
 float stepsToMM(long steps);
 void  handleCommand(String line);
+void  radioEstop();              // อยู่ใน slave.ino: ตัด ENA ทันที + ตั้ง stopRequested
 extern bool homed;
 extern FastAccelStepper* stepper;
 
@@ -52,6 +53,7 @@ static void linkOnRecv(const uint8_t* mac, const uint8_t* d, int len) {
   uint8_t type;
   if (!frameValid(d, len, type)) return;
   linkLastRxMs = millis();
+  if (type == MSG_ESTOP) radioEstop();   // หยุดฉุกเฉินจาก Master: ตัด ENA ทันทีใน callback ไม่รอ loop()
   LinkRx it;
   memcpy(it.mac, mac, 6);
   it.len = len;
@@ -110,6 +112,17 @@ void linkPoll() {
   while (linkQ && xQueueReceive(linkQ, &it, 0) == pdTRUE) {
     linkPair(it.mac);
     if (!linkPaired || memcmp(it.mac, linkMaster, 6) != 0) continue;
+    if (it.data[2] == MSG_ESTOP) {                  // ตอบ ACK ให้ Master หยุดส่งซ้ำ
+      Hdr eh;
+      memcpy(&eh, it.data, sizeof eh);
+      AckFrame ea;
+      memset(&ea, 0, sizeof ea);
+      hdrInit(ea.h, MSG_ACK, eh.seq);
+      ea.status = ACK_OK;
+      esp_now_send(linkMaster, (const uint8_t*)&ea, sizeof ea);
+      Serial.println("[link] E-STOP จาก Master");
+      continue;
+    }
     if (it.data[2] != MSG_CMD) continue;            // HB: แค่ต่อเวลา link
 
     CmdFrame c;

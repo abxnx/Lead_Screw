@@ -9,6 +9,7 @@
 #include "position.h"
 #include "state_machine.h"
 #include "ui.h"
+#include "sensors.h"
 
 // ----- ตั้งค่า -----
 static const uint32_t LINK_TELEM_MS   = 10;
@@ -34,6 +35,10 @@ static void linkOnRecv(const uint8_t* mac, const uint8_t* d, int len) {
   uint8_t type;
   if (!frameValid(d, len, type)) return;
   linkLastRxMs = millis();
+  if (type == MSG_ESTOP) {            // หยุดฉุกเฉินจาก Master: ตัด ENA ทันทีที่นี่ ไม่รอ loop() (loop อาจ block ตอน homing)
+    stopFromRadio = true;
+    triggerEmergencyStop();
+  }
   LinkRx it;
   memcpy(it.mac, mac, 6);
   it.len = len;
@@ -95,6 +100,17 @@ void linkPoll() {
   while (linkQ && xQueueReceive(linkQ, &it, 0) == pdTRUE) {
     linkPair(it.mac);
     if (!linkPaired || memcmp(it.mac, linkMaster, 6) != 0) continue;
+    if (it.data[2] == MSG_ESTOP) {                  // ตอบ ACK ให้ Master หยุดส่งซ้ำ (ตัด ENA ไปแล้วใน callback)
+      Hdr eh;
+      memcpy(&eh, it.data, sizeof eh);
+      AckFrame ea;
+      memset(&ea, 0, sizeof ea);
+      hdrInit(ea.h, MSG_ACK, eh.seq);
+      ea.status = ACK_OK;
+      esp_now_send(linkMaster, (const uint8_t*)&ea, sizeof ea);
+      Serial.println("[link] E-STOP จาก Master");
+      continue;
+    }
     if (it.data[2] != MSG_CMD) continue;            // HB: แค่ต่อเวลา link
 
     CmdFrame c;
