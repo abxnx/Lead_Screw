@@ -26,6 +26,7 @@
 #include <FastAccelStepper.h>
 #include <ESP32Encoder.h>
 #include "espnow_link.h"   // [ESP-NOW] เพิ่ม
+#include "soc/gpio_reg.h"    // เขียนขา ENA ตรงใน interrupt ของปุ่ม STOP
 
 
 // ================================================================
@@ -38,6 +39,9 @@ const int PIN_DIR = 11;
 const int PIN_ENA = 14;   // TB6600 ENA+ (ENA- ลง GND) — ต่อจริงแล้วแต่โค้ดเดิมไม่เคย enable ขานี้เลย
 const bool ENA_ACTIVE_LOW = true;   // LOW = Enable (ตรงกับ Final_stepper_encoder.ino)
 const bool ENABLE_ON_BOOT = true;
+const int PIN_STOP = 9;      // ปุ่ม STOP: สวิตช์ NC ต่อ GPIO 9 กับ GND (ใช้ pull-up ภายใน)
+const bool USE_STOP_BTN   = true;
+const bool STOP_SWITCH_NC = true;   // true = ปกติต่อวงจร (LOW) กดแล้วเปิดวงจร → HIGH
 const int PIN_PX1 = 37;      // limit ฝั่งลบ
 const int PIN_PX2 = 38;      // จุด home (อยู่ระหว่าง PX1 กับ PX3)
 const int PIN_PX3 = 39;      // limit ฝั่งบวก
@@ -89,10 +93,13 @@ ESP32Encoder encoder;
 bool homed = false;
 bool movingPositive = true;        // ทิศที่กำลังวิ่ง (ใช้เช็ค limit ฝั่งที่ถูก)
 bool wasRunning = false;           // ใช้จับจังหวะ "เพิ่งหมุนเสร็จ"
+volatile bool stopRequested = false;   // ตั้งใน interrupt ของปุ่ม STOP
+bool stopReported = false;
+bool needRehome = false;           // หลัง STOP ต้องสั่ง H ใหม่ก่อนเคลื่อนที่ (R7)
 bool motorEnabled = false;         // สถานะขา ENA ที่ software สั่งไปจริง (พอร์ตจาก Final_stepper_encoder.ino)
 
 // ผลลัพธ์ของ runUntil() — ต้องประกาศไว้ก่อนฟังก์ชันแรก (กัน error ของ Arduino IDE)
-enum RunResult { FOUND, HIT_LIMIT, TIMEOUT };
+enum RunResult { FOUND, HIT_LIMIT, TIMEOUT, STOPPED };
 
 
 // ================================================================
@@ -148,6 +155,34 @@ void setMotorEnabled(bool on) {
   motorEnabled = on;
 }
 
+// ----- ปุ่ม STOP (GPIO 9) -----
+// interrupt: ตัดไฟ stepper ทันทีโดยเขียนขา ENA ตรงจาก register แล้วบอก loop() ให้หยุดพัลส์
+void IRAM_ATTR onStopButton() {
+  stopRequested = true;
+  if (ENA_ACTIVE_LOW) REG_WRITE(GPIO_OUT_W1TS_REG, 1UL << PIN_ENA);   // HIGH = Disable
+  else                REG_WRITE(GPIO_OUT_W1TC_REG, 1UL << PIN_ENA);   // LOW  = Disable
+}
+
+bool stopPressedNow() {
+  if (!USE_STOP_BTN) return false;
+  return digitalRead(PIN_STOP) == (STOP_SWITCH_NC ? HIGH : LOW);
+}
+
+// เรียกซ้ำได้ทุกที่ (รวมในลูปที่ block): ถ้ามีการกด STOP → หยุดพัลส์ ปลด ENA ล้าง homed
+// คืนค่า true ถ้าอยู่ในสถานะ STOP
+bool serviceStop() {
+  if (!stopRequested) return false;
+  stepper->forceStop();
+  setMotorEnabled(false);
+  homed = false;
+  needRehome = true;
+  if (!stopReported) {
+    stopReported = true;
+    Serial.println("[STOP] กดปุ่มหยุดฉุกเฉิน: หยุดพัลส์ ปลด ENA แล้ว — ปล่อยปุ่มแล้วสั่ง H เพื่อ home ใหม่");
+  }
+  return true;
+}
+
 // ใช้ก่อนทุกคำสั่งเคลื่อนที่: ถ้า disable อยู่ จะส่ง pulse ไปแต่มอเตอร์ไม่หมุน (ไม่ขยับ) → ตำแหน่งเพี้ยน
 bool requireEnabled() {
   if (motorEnabled) return true;
@@ -157,6 +192,8 @@ bool requireEnabled() {
 
 // ไปตำแหน่ง absolute (mm)
 void goToMM(float targetMM) {
+  if (stopRequested || stopPressedNow()) { Serial.println("ไม่เลื่อน: ปุ่ม STOP ถูกกด"); return; }
+  if (needRehome) { Serial.println("ไม่เลื่อน: หลัง STOP ต้องสั่ง H เพื่อ home ใหม่ก่อน"); return; }
   if (!requireEnabled()) return;
   long target = mmToSteps(targetMM);
   long now    = stepper->getCurrentPosition();
@@ -172,6 +209,8 @@ void goToMM(float targetMM) {
 
 // เลื่อนแบบ relative (mm)
 void moveByMM(float deltaMM) {
+  if (stopRequested || stopPressedNow()) { Serial.println("ไม่เลื่อน: ปุ่ม STOP ถูกกด"); return; }
+  if (needRehome) { Serial.println("ไม่เลื่อน: หลัง STOP ต้องสั่ง H เพื่อ home ใหม่ก่อน"); return; }
   if (!requireEnabled()) return;
   goToMM(positionMM() + deltaMM);
 }
@@ -179,6 +218,7 @@ void moveByMM(float deltaMM) {
 // รอจนมอเตอร์หยุดสนิท
 void waitUntilStopped() {
   while (stepper->isRunning()) {
+    if (serviceStop()) return;     // กด STOP ระหว่างรอ → ออกทันที
     delay(1);
   }
 }
@@ -212,6 +252,7 @@ void checkLimits() {
 // วิ่งไปทิศ positive ที่ความเร็ว mmPerSec จนกว่า sensorPin จะเป็น wantOn
 // หยุดถ้าชน limit ฝั่งที่วิ่งไป  (ฟังก์ชันนี้ block จนหยุด)
 RunResult runUntil(bool positive, int sensorPin, bool wantOn, float mmPerSec) {
+  if (stopRequested) return STOPPED;
   if (isOn(sensorPin) == wantOn) return FOUND;
   if (limitAhead(positive))      return HIT_LIMIT;
 
@@ -223,6 +264,7 @@ RunResult runUntil(bool positive, int sensorPin, bool wantOn, float mmPerSec) {
   RunResult result = TIMEOUT;
   unsigned long start = millis();
   while (true) {
+    if (stopRequested)             { result = STOPPED;   break; }
     if (isOn(sensorPin) == wantOn) { result = FOUND;     break; }
     if (limitAhead(positive))      { result = HIT_LIMIT; break; }
     if (millis() - start > 120000) { result = TIMEOUT;   break; }   // กันวิ่งไม่หยุด 2 นาที
@@ -231,11 +273,13 @@ RunResult runUntil(bool positive, int sensorPin, bool wantOn, float mmPerSec) {
 
   stepper->forceStop();
   waitUntilStopped();
+  if (stopRequested) { serviceStop(); return STOPPED; }
   return result;
 }
 
 bool homePX2() {
-  if (!requireEnabled()) return false;
+  if (stopRequested || stopPressedNow()) { Serial.println("ไม่ homing: ปุ่ม STOP ถูกกด (ปล่อยปุ่มก่อน)"); return false; }
+  if (!motorEnabled) setMotorEnabled(true);     // หลัง STOP มอเตอร์ถูกปลดอยู่ → เปิดใหม่เอง
   Serial.println("Homing ไป PX2...");
   homed = false;
   const bool toward = HOME_FROM_PX1_SIDE;   // ทิศสุดท้ายที่เข้าหา PX2 (true = ทางบวก)
@@ -267,6 +311,7 @@ bool homePX2() {
   applySpeed(HOME_FAST_MM, accelMM);
   stepper->move(away ? mmToSteps(HOME_BACKOFF_MM) : -mmToSteps(HOME_BACKOFF_MM));
   waitUntilStopped();
+  if (stopRequested) { Serial.println("Homing ถูกยกเลิกด้วยปุ่ม STOP"); return false; }
 
   // ขั้น 4: เข้าหา PX2 ช้า ๆ → ได้จุด 0 ที่ตรงเดิมทุกครั้ง
   r = runUntil(toward, PIN_PX2, true, HOME_SLOW_MM);
@@ -283,9 +328,11 @@ bool homePX2() {
   movingPositive = (HOME_OFFSET_MM > 0);
   stepper->moveTo(0);
   waitUntilStopped();
+  if (stopRequested) { Serial.println("Homing ถูกยกเลิกด้วยปุ่ม STOP"); return false; }
 
   applySpeed(speedMM, accelMM);
   homed = true;
+  needRehome = false;
   Serial.printf("Homed → ตำแหน่ง = 0 mm (ห่างจาก PX2 %+.3f mm)\n", HOME_OFFSET_MM);
   return true;
 }
@@ -343,6 +390,17 @@ void printHelp() {
 void handleCommand(String line) {
   line.trim();
   if (line.length() == 0) return;
+
+  // ปุ่ม STOP: ถ้ายังกดค้าง ปฏิเสธทุกคำสั่ง (ยกเว้นดูสถานะ) ถ้าปล่อยแล้ว ล้างสถานะค้าง
+  if (stopRequested) {
+    serviceStop();
+    if (stopPressedNow()) {
+      if (toupper(line.charAt(0)) != 'S') { Serial.println("ปุ่ม STOP ถูกกดอยู่ — ปล่อยปุ่มก่อน"); return; }
+    } else {
+      stopRequested = false;
+      stopReported = false;
+    }
+  }
 
   char cmd = toupper(line.charAt(0));
   String argText = line.substring(1);
@@ -437,6 +495,13 @@ void setup() {
   encoder.attachFullQuad(PIN_ENC_A, PIN_ENC_B);
   encoder.clearCount();
 
+  // ปุ่ม STOP
+  if (USE_STOP_BTN) {
+    pinMode(PIN_STOP, INPUT_PULLUP);
+    attachInterrupt(digitalPinToInterrupt(PIN_STOP), onStopButton, STOP_SWITCH_NC ? RISING : FALLING);
+    if (stopPressedNow()) stopRequested = true;      // กดค้างตั้งแต่เปิดเครื่อง
+  }
+
   // Stepper
   engine.init();
   stepper = engine.stepperConnectToPin(PIN_PUL);
@@ -449,7 +514,7 @@ void setup() {
   // Enable (TB6600 ENA) — พอร์ตจาก Final_stepper_encoder.ino: คุม enable เองแทนที่จะปล่อยลอย
   stepper->setEnablePin(PIN_ENA, ENA_ACTIVE_LOW);
   stepper->setAutoEnable(false);
-  setMotorEnabled(ENABLE_ON_BOOT);
+  setMotorEnabled(ENABLE_ON_BOOT && !stopRequested);
   applySpeed(speedMM, accelMM);
 
   Serial.println("=== Lead screw controller ===");
@@ -466,7 +531,8 @@ void loop() {
     handleCommand(Serial.readStringUntil('\n'));
   }
 
-  // 2) เช็ค limit ตลอดเวลาที่มอเตอร์หมุน
+  // 2) ปุ่ม STOP + เช็ค limit ตลอดเวลาที่มอเตอร์หมุน
+  serviceStop();
   checkLimits();
 
   // 3) แสดงตำแหน่งทุก 200 ms ระหว่างหมุน และสรุปตอนหมุนเสร็จ
